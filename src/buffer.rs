@@ -14,7 +14,7 @@ impl<T> Buffer<T> {
     pub fn new<const N: usize>() -> Self {
         unsafe {
 
-            if N == 0 {
+            if N == 0 || core::mem::size_of::<T>() == 0 {
                 return Self::new_empty();
             }
 
@@ -110,7 +110,7 @@ impl<T> Buffer<T> {
 
 impl<T> Drop for Buffer<T> {
     fn drop(&mut self) {
-        if self.count == 0 {
+        if self.count == 0 || core::mem::size_of::<T>() == 0 {
             return;
         }
         unsafe {
