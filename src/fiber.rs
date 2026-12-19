@@ -6,11 +6,11 @@ use crate::{
 
 const STACK_SIZE: usize = 4 * 1024 * 1024;
 
-pub(crate) struct Fiber {
+pub(crate) struct Fiber<F = fn(*mut ())> {
     pub(crate) id: FiberID,
     pub(crate) ctx: Context,
     pub(crate) stack: StackAllocation,
-    pub(crate) task: FnImpl<fn(*mut ()), *mut ()>,
+    pub(crate) task: FnImpl<F, *mut ()>,
     pub(crate) state: FiberState,
     pub(crate) cancelled: bool,
     pub(crate) base_priority: FiberPriority,
@@ -25,7 +25,7 @@ pub(crate) struct Fiber {
     pub(crate) join_waiters: Vec<FiberID>,
 }
 
-impl Fiber {
+impl<F: FnOnce(*mut ())> Fiber {
     pub(crate) fn new<T>(
         id: FiberID,
         priority: FiberPriority,
@@ -88,7 +88,7 @@ impl Fiber {
     }
 }
 
-impl Fiber {
+impl<F> Fiber<F> {
     pub(crate) fn cancel(&mut self) -> bool {
         let was_cancelled = self.cancelled;
         self.cancelled = true;
