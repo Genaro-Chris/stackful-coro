@@ -166,13 +166,15 @@ pub(crate) fn cycles_to_ns(cycles: u64) -> u64 {
 }
 
 #[inline]
-pub(crate) fn ms_to_cycle(ms: u64) -> u64 {
+pub(crate) fn ms_to_cycle(ns: u128) -> u64 {
     let cf = (*CLOCKFREQ_PER_MICRO_SEC).saturating_mul(1_000_000);
     if cf == 0 {
         return 0;
     }
 
-    ms.saturating_mul(cf).saturating_div(NANOS_TO_SECS)
+    ns.saturating_mul(cf as u128)
+        .saturating_div(NANOS_TO_SECS as u128)
+        .min(u64::MAX as u128) as u64
 }
 
 

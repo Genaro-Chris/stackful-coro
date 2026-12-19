@@ -1,30 +1,51 @@
 use core::{
-    array::from_fn,
+    cmp::Ordering,
     ops::FnOnce,
     option::Option::{self, None, Some},
     time::Duration,
 };
 
 use crate::{
-    fnimpl::FnImpl, time::{CLOCKFREQ_PER_MICRO_SEC, ms_to_cycle, now},
+    fnimpl::FnImpl,
+    pq::PriorityQueue,
+    time::{CLOCKFREQ_PER_MICRO_SEC, ms_to_cycle, now},
 };
 
 const NS: u64 = 1u64 << 63;
-const MAX_TIMERS: usize = 32;
 
 // ------------------------------------------------------------------
 // Timer queue
 // ------------------------------------------------------------------
 
-struct Entry {
-    callback: FnImpl<fn(())>,
+struct Entry<F = fn(())> {
+    callback: FnImpl<F>,
     deadline: u64,
     id: u64,
 }
 
+impl Ord for Entry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.deadline
+            .cmp(&other.deadline)
+            .then_with(|| self.id.cmp(&other.id))
+    }
+}
+
+impl PartialOrd for Entry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.deadline == other.deadline && self.id == other.id
+    }
+}
+
+impl Eq for Entry {}
+
 pub struct TimerQueue {
-    entries: [Option<Entry>; MAX_TIMERS],
-    len: usize,
+    entries: PriorityQueue<Entry>,
     next_id: u64,
     tsc_hz: u64,
 }
@@ -32,8 +53,7 @@ pub struct TimerQueue {
 impl TimerQueue {
     pub fn new() -> Self {
         Self {
-            entries: from_fn(|_| None),
-            len: 0,
+            entries: PriorityQueue::new_lt(),
             next_id: 1,
             tsc_hz: *CLOCKFREQ_PER_MICRO_SEC,
         }
@@ -46,14 +66,10 @@ impl TimerQueue {
 
     // ---------- scheduling ----------
 
-    fn schedule_cycle<F>(&mut self, delay_cycles: u64, f: F) -> Option<u64>
+    fn schedule_cycle<F>(&mut self, delay_cycles: u64, f: F) -> u64
     where
         F: FnOnce(),
     {
-        if self.len >= MAX_TIMERS {
-            return None;
-        }
-
         let cb = FnImpl::from(move |_| f());
         let deadline = now().wrapping_add(delay_cycles);
         let id = self.next_id;
@@ -63,23 +79,12 @@ impl TimerQueue {
         }
 
         // Keep sorted by ascending deadline
-        let mut i = self.len;
-        while i > 0 {
-            let prev = self.entries[i - 1].as_ref().unwrap();
-            if prev.deadline <= deadline {
-                break;
-            }
-            self.entries[i] = self.entries[i - 1].take();
-            i -= 1;
-        }
-
-        self.entries[i] = Some(Entry {
+        self.entries.push(Entry {
             callback: cb,
             deadline,
             id,
         });
-        self.len += 1;
-        Some(id)
+        id
     }
 
     pub fn schedule<F>(&mut self, delay: Duration, f: F) -> Option<u64>
@@ -89,59 +94,40 @@ impl TimerQueue {
         if self.tsc_hz == 0 {
             return None;
         }
-        let cycles = ms_to_cycle(delay.as_micros() as u64);
-        self.schedule_cycle(cycles, f)
+        let cycles = ms_to_cycle(delay.as_nanos());
+        Some(self.schedule_cycle(cycles, f))
     }
 
     pub fn cancel(&mut self, id: u64) -> bool {
         if id == 0 {
             return false;
         }
-        for i in 0..self.len {
-            if let Some(ref e) = self.entries[i]
-                && e.id == id
-            {
-                for j in i..self.len - 1 {
-                    self.entries[j] = self.entries[j + 1].take();
-                }
-                self.len -= 1;
-                return true;
-            }
-        }
-        false
+        self.entries.pop_when(move |entry| entry.id == id).is_some()
     }
 
     pub fn poll(&mut self) {
-        if self.len == 0 {
+        if self.entries.len() == 0 {
             return;
         }
 
-        let Some(ref entry) = self.entries[0] else {
+        let Some(entry) = self.entries.pop() else {
             return;
         };
 
         let now = now();
 
         if now.wrapping_sub(entry.deadline) >= NS {
+            // The earliest timer is still in the future; keep it queued.
+            self.entries.push(entry);
             return;
         }
 
-        let entry = self.entries[0].take();
-
-        for j in 0..self.len - 1 {
-            self.entries[j] = self.entries[j + 1].take();
-        }
-        self.len -= 1;
-        self.entries[self.len].take();
-
-        if let Some(entry) = entry {
-            entry.callback.call_func(());
-        }
+        entry.callback.call_func(());
     }
 
     #[inline]
     pub fn next_deadline(&self) -> Option<u64> {
-        self.entries[0].as_ref().map(|e| e.deadline)
+        self.entries.top().map(|e| e.deadline)
     }
 
     #[inline]
@@ -152,11 +138,11 @@ impl TimerQueue {
 
     #[inline]
     pub fn len(&self) -> usize {
-        self.len
+        self.entries.len()
     }
 
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.entries.len() == 0
     }
 }

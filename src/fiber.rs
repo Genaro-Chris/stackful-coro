@@ -25,7 +25,7 @@ pub(crate) struct Fiber<F = fn(*mut ())> {
     pub(crate) join_waiters: Vec<FiberID>,
 }
 
-impl<F: FnOnce(*mut ())> Fiber {
+impl<F: FnOnce(*mut ())> Fiber<F> {
     pub(crate) fn new<T>(
         id: FiberID,
         priority: FiberPriority,
