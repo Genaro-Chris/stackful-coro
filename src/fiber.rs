@@ -1,0 +1,190 @@
+use core::{arch::naked_asm, ptr::NonNull};
+
+use crate::{
+    context::Context, fiber_utils::{FiberID, FiberPriority, FiberState}, fnimpl::FnImpl, fibermutex::MutexState, stackalloc::StackAllocation, scheduler::{Scheduler, fiber_trampoline}, vec::Vec,
+};
+
+const STACK_SIZE: usize = 4 * 1024 * 1024;
+
+pub(crate) struct Fiber {
+    pub(crate) id: FiberID,
+    pub(crate) ctx: Context,
+    pub(crate) stack: StackAllocation,
+    pub(crate) task: FnImpl<fn(*mut ()), *mut ()>,
+    pub(crate) state: FiberState,
+    pub(crate) cancelled: bool,
+    pub(crate) base_priority: FiberPriority,
+    pub(crate) priority: FiberPriority,
+    pub(crate) waiting_mutex: Option<NonNull<MutexState>>,
+    pub(crate) held_mutex_count: usize,
+    pub(crate) result_ptr: *mut (),
+    pub(crate) parent: Option<FiberID>,
+    pub(crate) children: Vec<FiberID>,
+    pub(crate) task_local_parent: Option<FiberID>,
+    pub(crate) waiting_for_task_locals: bool,
+    pub(crate) join_waiters: Vec<FiberID>,
+}
+
+impl Fiber {
+    pub(crate) fn new<T>(
+        id: FiberID,
+        priority: FiberPriority,
+        result_ptr: *mut (),
+        f: impl FnOnce() -> T,
+    ) -> Self {
+        let stack = StackAllocation::new::<STACK_SIZE>();
+
+        Self {
+            id,
+            ctx: init_stack_ctx(id.id as _, &stack),
+            stack,
+            task: FnImpl::from(wrap_task(f)),
+            state: FiberState::Available,
+            cancelled: false,
+            base_priority: priority,
+            priority,
+            waiting_mutex: None,
+            held_mutex_count: 0,
+            result_ptr,
+            children: Vec::new(),
+            parent: None,
+            task_local_parent: None,
+            waiting_for_task_locals: false,
+            join_waiters: Vec::new(),
+        }
+    }
+
+    pub(crate) fn reset<T>(
+        &mut self,
+        id: FiberID,
+        priority: FiberPriority,
+        result_ptr: *mut (),
+        f: impl FnOnce() -> T,
+    ) {
+        // (self.stack, self.ctx) = buffer_and_stack::<STACK_SIZE>(self.id.id as u64);
+        // Align end of stack to 16-byte boundary while preserving provenance
+        // self.stack.reset_range(self.stack.len(), -32);
+
+        self.ctx = init_stack_ctx(id.id as _, &self.stack);
+        self.task = FnImpl::from(wrap_task(f));
+        self.id = id;
+        self.state = FiberState::Available;
+        self.cancelled = false;
+        self.base_priority = priority;
+        self.priority = priority;
+        self.waiting_mutex = None;
+        self.held_mutex_count = 0;
+        self.result_ptr = result_ptr;
+        self.parent = None;
+        self.children.clear();
+        self.task_local_parent = None;
+        self.waiting_for_task_locals = false;
+        self.join_waiters.clear();
+    }
+
+    pub(crate) fn execute(&mut self) {
+        let self_ptr: *mut () = (self as *mut Self).cast();
+        self.task.call_func(self_ptr);
+    }
+}
+
+impl Fiber {
+    pub(crate) fn cancel(&mut self) -> bool {
+        let was_cancelled = self.cancelled;
+        self.cancelled = true;
+        if self.state == FiberState::Sleeping {
+            self.state = FiberState::Available;
+            Scheduler::as_static_mut().wake_sleeping_fiber(self.id, self.priority);
+        }
+        Self::apply_to_children_of(self.id, |child| _ = child.cancel());
+        !was_cancelled
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+
+    pub(crate) fn finish(&mut self) {
+        self.state = FiberState::Finished;
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.state == FiberState::Finished
+    }
+
+    pub(crate) fn increase_priority(&mut self) {
+        self.base_priority = FiberPriority::HIGH;
+        if self.priority < FiberPriority::HIGH {
+            self.priority = FiberPriority::HIGH;
+        }
+        Scheduler::as_static_mut().reshuffle_id(self.id, self.priority);
+        Self::apply_to_children_of(self.id, |child| {
+            child.increase_priority();
+        });
+    }
+
+    pub(crate) fn add_child(&mut self, id: FiberID) {
+        _ = self.children.push(id)
+    }
+
+    pub(crate) fn add_parent(&mut self, id: FiberID) {
+        self.parent.replace(id);
+    }
+
+    pub(crate) fn add_task_local_parent(&mut self, id: FiberID) {
+        self.task_local_parent.replace(id);
+    }
+
+    pub(crate) fn add_join_waiter(&mut self, id: FiberID) {
+        if self.join_waiters.iter().position(|w| *w == id).is_none() {
+            let _ = self.join_waiters.push(id);
+        }
+    }
+
+    pub(crate) fn wait_for_children(&self) {
+        Scheduler::as_static_mut().wait_for_children_sched(self.id);
+    }
+
+    pub(crate) fn apply_to_children_of(fiber_id: FiberID, func: impl Fn(&mut Fiber)) {
+        let Some(fiber) = Scheduler::as_static_mut().get_at(fiber_id) else {
+            return;
+        };
+
+        fiber.children.iter().for_each(|child_id| {
+            let Some(child) = Scheduler::as_static_mut().get_at_mut(*child_id) else {
+                return;
+            };
+            func(child)
+        });
+    }
+}
+
+
+#[unsafe(naked)]
+extern "C" fn skip() {
+    naked_asm!("ud2"); // Trap if a fiber ever returns past `call`
+}
+
+#[inline]
+fn wrap_task<T>(f: impl FnOnce() -> T) -> impl FnOnce(*mut ()) {
+    move |raw_ptr| {
+        let fiber = unsafe { &mut *raw_ptr.cast::<Fiber>() };
+        /* #[cfg(debug_assertions)]
+        println!("[{:?}] started", _fid); */
+        let result = f();
+        unsafe {
+            if !fiber.result_ptr.is_null() {
+                fiber.result_ptr.cast::<T>().write(result);
+            }
+        }
+        /* #[cfg(debug_assertions)]
+        println!("[{:?}] ended", _fid); */
+    }
+}
+
+fn init_stack_ctx(thread_ptr: u64, stack: &StackAllocation) -> Context {
+    // Align end of stack to 16-byte boundary while preserving provenance
+    let s_ptr = stack.end_offset().map_addr(|addr| addr & !15);
+
+    Context::prepare_stack(thread_ptr, s_ptr, fiber_trampoline, skip)
+}

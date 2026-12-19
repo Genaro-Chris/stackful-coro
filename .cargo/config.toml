@@ -1,0 +1,24 @@
+[build]
+# target = ["x86_64-unknown-linux-gnu"]
+
+rustflags = [
+    
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=-nostartfiles",
+    "-C", "panic=abort",
+    "-Z", "stack-protector=none",
+    "-C", "relocation-model=static",
+    "-Z", "panic_abort_tests"
+]
+
+#[build]
+# target = ["x86_64-unknown-none"]
+
+#rustflags = [
+    
+ #   "-C", "target-feature=+crt-static",
+    # "-C", "link-arg=-nostartfiles", # // remove if the target is unknown_64
+  #  "-C", "panic=abort",
+    # "-Z", "stack-protector=none",
+    # "-C", "relocation-model=static",
+# ]
