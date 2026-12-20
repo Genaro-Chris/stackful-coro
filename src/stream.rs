@@ -144,12 +144,26 @@ impl<T> AsyncStreamContinuation<T> {
 
         inner.result.enqueue(result);
 
-        /* match  {
-            Err(crate::vec::VecError::OldValue(dropped)) => {
-                return YieldResult::Dropped(dropped);
+        match inner.buffering_policy {
+            BufferingPolicy::Unbounded => {}
+            BufferingPolicy::BufferingOldest(count)  => {
+                if count > inner.result.len() {
+                    let Some(recent_item) = inner.result.pop_back() else {
+                        panic!("found nothing!!!");
+                    };
+                    return YieldResult::Dropped(recent_item);
+                }
             }
-            Ok(()) => {}
-        } */
+            BufferingPolicy::BufferingNewest(count) => {
+                if count > inner.result.len() {
+                    let Some(oldest_item) = inner.result.pop_front() else {
+                        panic!("found nothing!!!");
+                    };
+                    return YieldResult::Dropped(oldest_item);
+                }
+            }
+        };
+
 
         let mut state = inner.state.load(Ordering::Acquire);
 

@@ -58,7 +58,7 @@ pub enum BufferingPolicy {
     ///
     /// - Note: If the specified number is zero or negative, no elements are buffered.
     ///   In that case, an iterator receives an element only if it is already awaiting a value when the continuation yields.
-    BufferingOldest(isize),
+    BufferingOldest(usize),
 
     /// When the buffer is full, discard the oldest element in the buffer.
     ///
@@ -66,5 +66,5 @@ pub enum BufferingPolicy {
     ///
     /// - Note: If the specified number is zero or negative, no elements are buffered.
     ///   In that case, an iterator receives an element only if it is already awaiting a value when the continuation yields.
-    BufferingNewest(isize),
+    BufferingNewest(usize),
 }
