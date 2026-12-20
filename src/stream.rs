@@ -146,8 +146,8 @@ impl<T> AsyncStreamContinuation<T> {
 
         match inner.buffering_policy {
             BufferingPolicy::Unbounded => {}
-            BufferingPolicy::BufferingOldest(count)  => {
-                if count > inner.result.len() {
+            BufferingPolicy::BufferingOldest(count) => {
+                if inner.result.len() > count {
                     let Some(recent_item) = inner.result.pop_back() else {
                         panic!("found nothing!!!");
                     };
@@ -155,7 +155,7 @@ impl<T> AsyncStreamContinuation<T> {
                 }
             }
             BufferingPolicy::BufferingNewest(count) => {
-                if count > inner.result.len() {
+                if inner.result.len() > count {
                     let Some(oldest_item) = inner.result.pop_front() else {
                         panic!("found nothing!!!");
                     };
@@ -163,7 +163,6 @@ impl<T> AsyncStreamContinuation<T> {
                 }
             }
         };
-
 
         let mut state = inner.state.load(Ordering::Acquire);
 
