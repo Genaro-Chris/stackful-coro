@@ -114,11 +114,30 @@ impl<F> Fiber<F> {
     }
 
     pub(crate) fn finish(&mut self) {
+        if self.state == FiberState::Finished {
+            return;
+        }
+        if Scheduler::as_static_mut().current_id_sched() == Some(self.id) {
+            self.wait_for_children(self.id);
+        }
         self.state = FiberState::Finished;
+        if self.children_finished() {
+            self.children.clear();
+        }
+    }
+
+    #[inline]
+    fn children_finished(&self) -> bool {
+        let sched = Scheduler::as_static_mut();
+        self.children.iter().all(|child_id| {
+            sched
+                .get_fiber_at_sched(*child_id)
+                .is_none_or(|child| child.is_finished())
+        })
     }
 
     pub(crate) fn is_finished(&self) -> bool {
-        self.state == FiberState::Finished
+        self.state == FiberState::Finished && self.children_finished()
     }
 
     pub(crate) fn increase_priority(&mut self) {
