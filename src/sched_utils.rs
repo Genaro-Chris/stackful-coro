@@ -67,6 +67,12 @@ impl UnsafeCurrentFiber {
     pub fn get_priority(&self) -> FiberPriority {
         self.priority
     }
+
+    pub fn is_cancelled(&self) -> bool {
+        let sched = Scheduler::as_static_mut();
+        sched.get_fiber_at_sched(self.id).map(|f| f.is_cancelled())
+            .unwrap_or(false)
+    }
 }
 
 pub fn get_unsafe_current_fiber() -> Option<UnsafeCurrentFiber> {

@@ -28,8 +28,7 @@ impl<T> Task<T> {
     /// Returns `true` if this call newly transitioned the task to cancelled.
     pub fn cancel(&self) -> bool {
         let scheduler = Scheduler::as_static_mut();
-        scheduler.cancel_fiber_sched(self.thread_id)
-            .unwrap()
+        scheduler.cancel_fiber_sched(self.thread_id).unwrap()
     }
 
     /// Check if this task has been requested to cancel.
@@ -45,9 +44,11 @@ impl<T> Task<T> {
         let Some(fiber) = scheduler.get_mut_fiber_at_sched(self.thread_id) else {
             panic!("No fiber found");
         };
-        fiber.increase_priority();
+        if !fiber.is_finished() {
+            fiber.increase_priority();
+            fiber.wait_for_children(id);
+        }
         scheduler.join_fiber_sched(id, self.thread_id);
-
         unsafe { self.result.start_offset().read() }
     }
 }
@@ -59,7 +60,10 @@ impl Task<()> {
         let Some(fiber) = scheduler.get_mut_fiber_at_sched(self.thread_id) else {
             panic!("No fiber found");
         };
-        fiber.increase_priority();
+        if !fiber.is_finished() {
+            fiber.increase_priority();
+            fiber.wait_for_children(id);
+        }
         scheduler.join_fiber_sched(id, self.thread_id);
     }
 }

@@ -133,11 +133,22 @@ impl<F> Fiber<F> {
     }
 
     pub(crate) fn add_child(&mut self, id: FiberID) {
-        _ = self.children.push(id)
+        _ = self.children.push(id);
+        if self.cancelled
+            && let Some(child) = Scheduler::as_static_mut().get_mut_fiber_at_sched(id)
+        {
+            child.cancel();
+        }
     }
 
     pub(crate) fn add_parent(&mut self, id: FiberID) {
         self.parent.replace(id);
+        if !self.cancelled
+            && let Some(parent) = Scheduler::as_static_mut().get_fiber_at_sched(id)
+            && parent.is_cancelled()
+        {
+            self.cancel();
+        }
     }
 
     pub(crate) fn add_task_local_parent(&mut self, id: FiberID) {
@@ -150,19 +161,19 @@ impl<F> Fiber<F> {
         }
     }
 
-    pub(crate) fn wait_for_children(&self) {
-        let scheduler = Scheduler::as_static_mut();
-        scheduler.wait_for_children_sched(self.id);
+    pub(crate) fn wait_for_children(&self, waiter_id: FiberID) {
+        Scheduler::as_static_mut().wait_for_children_of_sched(waiter_id, self.id);
     }
 
     pub(crate) fn apply_to_children_of(&mut self, func: impl Fn(&mut Fiber)) {
         let scheduler = Scheduler::as_static_mut();
-        self.children.iter().for_each(move |child_id| {
-            let Some(child) = scheduler.get_mut_fiber_at_sched(*child_id) else {
-                return;
+        for i in 0..self.children.len() {
+            let child_id = self.children[i];
+            let Some(child) = scheduler.get_mut_fiber_at_sched(child_id) else {
+                continue;
             };
-            func(child)
-        });
+            func(child);
+        }
     }
 }
 

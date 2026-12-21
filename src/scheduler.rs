@@ -29,24 +29,21 @@ pub(crate) struct Scheduler {
 }
 
 pub(crate) extern "C" fn fiber_trampoline(id: usize) {
-    let sched = Scheduler::as_static_mut();
+    let scheduler = Scheduler::as_static_mut();
 
     let fid = FiberID::new_without(id);
 
-    let Some(fiber) = sched.get_at_mut(fid) else {
+    let Some(fiber) = scheduler.get_at_mut(fid) else {
         return;
     };
     if fiber.state != FiberState::Running {
         return;
     }
     fiber.execute();
-    sched.wait_for_children_sched(fid);
-    if let Some(fiber) = sched.get_at_mut(fid) {
-        fiber.finish();
-    }
-    sched.wake_task_local_waiters(fid);
-    sched.wake_join_waiters(fid);
-    sched.switch_to_next_or_main(fid);
+    fiber.finish();
+    scheduler.wake_task_local_waiters(fid);
+    scheduler.wake_join_waiters(fid);
+    scheduler.switch_to_next_or_main(fid);
 }
 
 impl Scheduler {
@@ -70,15 +67,27 @@ impl Scheduler {
         }
     }
 
-    pub(crate) fn spawn_child_task<T, F: FnOnce() -> T>(&mut self, priority: FiberPriority, f: F) -> Task<T> {
+    pub(crate) fn spawn_child_task<T, F: FnOnce() -> T>(
+        &mut self,
+        priority: FiberPriority,
+        f: F,
+    ) -> Task<T> {
         self.spawn_sched_with(true, true, priority, f)
     }
 
-    pub(crate) fn spawn_task<T, F: FnOnce() -> T>(&mut self, priority: FiberPriority, f: F) -> Task<T> {
+    pub(crate) fn spawn_task<T, F: FnOnce() -> T>(
+        &mut self,
+        priority: FiberPriority,
+        f: F,
+    ) -> Task<T> {
         self.spawn_sched_with(false, true, priority, f)
     }
 
-    pub(crate) fn spawn_non_child_task<T, F: FnOnce() -> T>(&mut self, priority: FiberPriority, f: F) -> Task<T> {
+    pub(crate) fn spawn_non_child_task<T, F: FnOnce() -> T>(
+        &mut self,
+        priority: FiberPriority,
+        f: F,
+    ) -> Task<T> {
         self.spawn_sched_with(false, false, priority, f)
     }
 }
@@ -260,8 +269,7 @@ impl Scheduler {
         }
     }
 
-    pub(crate) fn wait_for_children_sched(&mut self, parent_id: FiberID) {
-        let waiter_id = self.current_fiber.expect("Called outside fiber");
+    pub(crate) fn wait_for_children_of_sched(&mut self, waiter_id: FiberID, parent_id: FiberID) {
         loop {
             let mut next_unfinished = None;
             if let Some(parent) = self.get_at(parent_id) {
@@ -276,6 +284,7 @@ impl Scheduler {
             let Some(child_id) = next_unfinished else {
                 break;
             };
+
             self.join_fiber_sched(waiter_id, child_id);
         }
     }

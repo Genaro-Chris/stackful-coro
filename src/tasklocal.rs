@@ -162,7 +162,7 @@ impl<T> TaskLocal<T> {
             scheduler.current_id_sched().expect("TaskLocal::scope called outside fiber context");
         let prev = self.register_at(current_id, value);
         let res = f();
-        scheduler.wait_for_children_sched(current_id);
+        scheduler.wait_for_children_of_sched(current_id, current_id);
         scheduler.wait_for_task_local_dependents(current_id);
         self.unregister_at(current_id);
         if let Some(prev) = prev {
