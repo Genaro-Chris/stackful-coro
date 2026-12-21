@@ -70,7 +70,8 @@ impl<T> Mutex<T> {
     /// up in order of their `FiberPriority`. Re-entrant locking by the same fiber
     /// increments the recursion count without suspending.
     pub fn lock(&self) -> MutexGuard<'_, T> {
-        let current_id = Scheduler::current_id().expect("Mutex::lock called outside fiber context");
+        let scheduler = Scheduler::as_static_mut();
+        let current_id = scheduler.current_id_sched().expect("Mutex::lock called outside fiber context");
 
         // Re-entrant lock by the same fiber
         if self.state.owner.get() == Some(current_id) {
@@ -82,10 +83,10 @@ impl<T> Mutex<T> {
             if self.state.owner.get().is_none() {
                 self.state.owner.set(Some(current_id));
                 self.state.recursion.set(1);
-                Scheduler::as_static_mut().on_mutex_acquired_sched(current_id);
+                scheduler.on_mutex_acquired_sched(current_id);
                 break;
             }
-            let priority = Scheduler::priority_of(current_id)
+            let priority = scheduler.priority_of_sched(current_id)
                 .expect("Mutex::lock called outside fiber context");
             // Enqueue into mutex priority queue and suspend current fiber
             _ = self
@@ -94,13 +95,12 @@ impl<T> Mutex<T> {
                 .borrow_mut()
                 .push(FiberEntry::new(priority, current_id));
 
-            let sched = Scheduler::as_static_mut();
             if let Some(owner_id) = self.state.owner.get() {
-                sched.inherit_priority_sched(owner_id, priority);
+                scheduler.inherit_priority_sched(owner_id, priority);
             }
-            sched.set_waiting_mutex_sched(current_id, Some(NonNull::from(&self.state)));
-            Scheduler::suspend_fiber(current_id);
-            Scheduler::as_static_mut().set_waiting_mutex_sched(current_id, None);
+            scheduler.set_waiting_mutex_sched(current_id, Some(NonNull::from(&self.state)));
+            scheduler.suspend_sched(current_id);
+            scheduler.set_waiting_mutex_sched(current_id, None);
         }
 
         MutexGuard { mutex: self }
@@ -108,7 +108,8 @@ impl<T> Mutex<T> {
 
     /// Attempts to acquire the mutex without suspending.
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
-        let current_id = Scheduler::current_id()?;
+        let scheduler = Scheduler::as_static_mut();
+        let current_id = scheduler.current_id_sched()?;
 
         if self.state.owner.get() == Some(current_id) {
             let depth = self.state.recursion.get();
@@ -119,7 +120,7 @@ impl<T> Mutex<T> {
         if self.state.owner.get().is_none() {
             self.state.owner.set(Some(current_id));
             self.state.recursion.set(1);
-            Scheduler::as_static_mut().on_mutex_acquired_sched(current_id);
+            scheduler.on_mutex_acquired_sched(current_id);
             Some(MutexGuard { mutex: self })
         } else {
             None
@@ -127,6 +128,7 @@ impl<T> Mutex<T> {
     }
 
     fn unlock(&self) {
+        let scheduler = Scheduler::as_static_mut();
         let depth = self.state.recursion.get();
         if depth > 1 {
             self.state.recursion.set(depth - 1);
@@ -142,17 +144,16 @@ impl<T> Mutex<T> {
             // Hand over ownership directly to the highest priority waiter
             self.state.owner.set(Some(waiter_id));
             self.state.recursion.set(1);
-            let sched = Scheduler::as_static_mut();
             if let Some(owner_id) = prev_owner {
-                sched.on_mutex_released_sched(owner_id);
+                scheduler.on_mutex_released_sched(owner_id);
             }
-            sched.set_waiting_mutex_sched(waiter_id, None);
-            sched.on_mutex_acquired_sched(waiter_id);
-            Scheduler::wake_fiber(waiter_id, waiter_priority);
+            scheduler.set_waiting_mutex_sched(waiter_id, None);
+            scheduler.on_mutex_acquired_sched(waiter_id);
+            scheduler.resume_fiber_sched(waiter_id, waiter_priority);
         } else {
             self.state.owner.set(None);
             if let Some(owner_id) = prev_owner {
-                Scheduler::as_static_mut().on_mutex_released_sched(owner_id);
+                scheduler.on_mutex_released_sched(owner_id);
             }
         }
     }

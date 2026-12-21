@@ -17,31 +17,36 @@ impl<T> Task<T> {
         self.result.start_offset().cast()
     }
 
+    pub(crate) fn get_result(self) -> T {
+        unsafe { self.result.start_offset().read() }
+    }
+
     /// Request cooperative cancellation of this task.
     ///
     /// Delegates directly to the task's `Fiber::cancel()`.
     /// If the fiber is currently sleeping, it is woken up immediately.
     /// Returns `true` if this call newly transitioned the task to cancelled.
     pub fn cancel(&self) -> bool {
-        Scheduler::as_static_mut()
-            .cancel_fiber_sched(self.thread_id)
+        let scheduler = Scheduler::as_static_mut();
+        scheduler.cancel_fiber_sched(self.thread_id)
             .unwrap()
     }
 
     /// Check if this task has been requested to cancel.
     pub fn is_cancelled(&self) -> Option<bool> {
-        let fiber = Scheduler::as_static_mut().get_at(self.thread_id)?;
+        let scheduler = Scheduler::as_static_mut();
+        let fiber = scheduler.get_fiber_at_sched(self.thread_id)?;
         Some(fiber.is_cancelled())
     }
 
     pub fn await_result(self) -> T {
-        let id = Scheduler::current_id().expect("Called outside fiber");
-        let sched = Scheduler::as_static_mut();
-        let Some(fiber) = sched.get_at_mut(self.thread_id) else {
+        let scheduler = Scheduler::as_static_mut();
+        let id = scheduler.current_id_sched().expect("Called outside fiber");
+        let Some(fiber) = scheduler.get_mut_fiber_at_sched(self.thread_id) else {
             panic!("No fiber found");
         };
         fiber.increase_priority();
-        sched.join_fiber_sched(id, self.thread_id);
+        scheduler.join_fiber_sched(id, self.thread_id);
 
         unsafe { self.result.start_offset().read() }
     }
@@ -49,12 +54,12 @@ impl<T> Task<T> {
 
 impl Task<()> {
     pub fn await_for(&self) {
-        let id = Scheduler::current_id().expect("Called outside fiber");
-        let sched = Scheduler::as_static_mut();
-        let Some(fiber) = sched.get_at_mut(self.thread_id) else {
+        let scheduler = Scheduler::as_static_mut();
+        let id = scheduler.current_id_sched().expect("Called outside fiber");
+        let Some(fiber) = scheduler.get_mut_fiber_at_sched(self.thread_id) else {
             panic!("No fiber found");
         };
         fiber.increase_priority();
-        sched.join_fiber_sched(id, self.thread_id);
+        scheduler.join_fiber_sched(id, self.thread_id);
     }
 }

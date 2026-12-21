@@ -94,7 +94,8 @@ fn wake_waiter<T, F>(inner: &ContinuationInner<T, F>) {
         let (Some(id), Some(fallback_priority)) = (inner.fiber_id, inner.fallback_priority) else {
             return;
         };
-        Scheduler::wake_fiber(id, fallback_priority);
+        let scheduler = Scheduler::as_static_mut();
+        scheduler.resume_fiber_sched(id, fallback_priority);
     }
 }
 
@@ -267,9 +268,10 @@ impl<T> AsyncStream<T> {
     /// continues immediately without suspending.
     #[track_caller]
     pub fn next(&mut self) -> Option<T> {
-        let fiber_id = Scheduler::current_id().expect("next called outside fiber context");
-        let fallback_priority =
-            Scheduler::priority_of(fiber_id).expect("next called outside fiber context");
+        let scheduler = Scheduler::as_static_mut();
+        let current_fiber = scheduler.current_fiber_sched().expect("next called outside fiber context");
+        let fiber_id = current_fiber.id;
+        let fallback_priority = current_fiber.priority;
 
         let cont_inner = self.inner;
         let inner = unsafe { self.inner.as_mut() };
@@ -298,8 +300,7 @@ impl<T> AsyncStream<T> {
         }
 
         loop {
-            if Scheduler::as_static_mut()
-                .is_cancelled_sched(fiber_id)
+            if scheduler.is_cancelled_sched(fiber_id)
                 .is_some_and(|f| f)
             {
                 cancel_inner(cont_inner);
@@ -317,11 +318,11 @@ impl<T> AsyncStream<T> {
                         )
                         .is_ok()
                     {
-                        Scheduler::as_static_mut().suspend_sched(fiber_id);
+                        scheduler.suspend_sched(fiber_id);
                     }
                 }
                 STATE_SUSPENDED => {
-                    Scheduler::as_static_mut().yield_from_sched(fiber_id);
+                    scheduler.yield_from_sched(fiber_id);
                 }
                 STATE_NONEMPTY => {
                     let result = inner.result.pop_front();

@@ -16,14 +16,14 @@ use crate::{
 
 pub struct Nursery<GrpResult> {
     tasks: VecDeque<Task<()>>,
-    cont: AsyncStreamContinuation<GrpResult>,
+    cont: NurseryContinuation<GrpResult>,
 }
 
 impl<GrpResult> Nursery<GrpResult> {
     fn new() -> Self {
         Self {
             tasks: VecDeque::new(),
-            cont: AsyncStreamContinuation::new(),
+            cont: NurseryContinuation::new(),
         }
     }
 
@@ -40,18 +40,15 @@ impl<GrpResult: 'static> Nursery<GrpResult> {
         priority: FiberPriority,
         func: F,
     ) {
+        let scheduler = Scheduler::as_static_mut();
         let mut cont = self.cont.clone();
 
-        let Some(task) =
-            Scheduler::as_static_mut().spawn_sched_with(true, true, priority, move || {
-                cont.start();
-                let res = func();
-                cont.yield_with(res);
-            })
-        else {
-            return;
-        };
-        _ = self.tasks.push_back(task);
+        let task = scheduler.spawn_child_task(priority, move || {
+            cont.start();
+            let res = func();
+            cont.yield_with(res);
+        });
+        self.tasks.push_back(task);
     }
 
     pub fn add_task_unless_cancelled<F: FnOnce() -> GrpResult + 'static>(
@@ -59,8 +56,8 @@ impl<GrpResult: 'static> Nursery<GrpResult> {
         priority: FiberPriority,
         func: F,
     ) {
-        
-        let Some(fiber) = Scheduler::current_mut_fiber() else {
+        let scheduler = Scheduler::as_static_mut();
+        let Some(fiber) = scheduler.current_fiber_sched() else {
             return;
         };
 
@@ -70,16 +67,12 @@ impl<GrpResult: 'static> Nursery<GrpResult> {
 
         let mut cont = self.cont.clone();
 
-        let Some(task) =
-            Scheduler::as_static_mut().spawn_sched_with(true, true, priority, move || {
-                cont.start();
-                let res = func();
-                cont.yield_with(res);
-            })
-        else {
-            return;
-        };
-        _ = self.tasks.push_back(task);
+        let task = scheduler.spawn_child_task(priority, move || {
+            cont.start();
+            let res = func();
+            cont.yield_with(res);
+        });
+        self.tasks.push_back(task);
     }
 }
 
@@ -103,9 +96,10 @@ pub fn with_fiber_nursery<F, GR, R>(func: F) -> R
 where
     F: FnOnce(&mut Nursery<GR>) -> R,
 {
-    Scheduler::current_priority().expect("Called outside fiber");
+    let scheduler = Scheduler::as_static_mut();
+    scheduler.in_fiber_context();
     let mut nursery = Nursery::<GR>::new();
-    _ = defer!(&mut nursery; |nur| nur.wait_for_all());
+    let _ = defer!(&mut nursery; |nur| nur.wait_for_all());
     func(&mut nursery)
 }
 
@@ -117,7 +111,7 @@ const STATE_SUSPENDED: u8 = 3;
 struct ContinuationInner<T> {
     state: AtomicU8,
     total_ref_count: AtomicUsize,
-    pending_count: AtomicUsize, // used when split into AsyncStream / AsyncStreamContinuation
+    pending_count: AtomicUsize, // used when split into Nursery / NurseryContinuation
     fiber_id: Option<FiberID>,
     fallback_priority: Option<FiberPriority>,
     termination_status: Option<Termination>,
@@ -125,18 +119,12 @@ struct ContinuationInner<T> {
     result: VecDeque<T>,
 }
 
-/// A checked interface for interfacing between synchronous/callback-based code
-/// and cooperative fiber suspension, modeled after Swift's `AsyncStreamContinuation`.
-///
-/// A `AsyncStreamContinuation` must be resumed **exactly once**:
-/// - Resuming more than once (via cloned handles) panics at runtime.
-/// - Dropping all handles without resuming panics at runtime as a continuation leak.
-struct AsyncStreamContinuation<T> {
+struct NurseryContinuation<T> {
     inner: NonNull<ContinuationInner<T>>,
 }
 
-unsafe impl<T> Send for AsyncStreamContinuation<T> {}
-unsafe impl<T> Sync for AsyncStreamContinuation<T> {}
+unsafe impl<T> Send for NurseryContinuation<T> {}
+unsafe impl<T> Sync for NurseryContinuation<T> {}
 
 #[inline]
 fn alloc_inner<T>(
@@ -145,7 +133,7 @@ fn alloc_inner<T>(
 ) -> NonNull<ContinuationInner<T>> {
     let layout = Layout::new::<ContinuationInner<T>>();
     let raw = unsafe { ALLOCATOR.alloc(layout) }.cast::<ContinuationInner<T>>();
-    let ptr = NonNull::new(raw).expect("Failed to allocate AsyncStreamContinuation storage");
+    let ptr = NonNull::new(raw).expect("Failed to allocate NurseryContinuation storage");
     unsafe {
         ptr.as_ptr().write(ContinuationInner {
             state: AtomicU8::new(STATE_EMPTY),
@@ -183,20 +171,22 @@ fn wake_waiter<T>(inner: &ContinuationInner<T>) {
         let (Some(id), Some(fallback_priority)) = (inner.fiber_id, inner.fallback_priority) else {
             return;
         };
-        Scheduler::wake_fiber(id, fallback_priority);
+        let scheduler = Scheduler::as_static_mut();
+        scheduler.resume_fiber_sched(id, fallback_priority);
     }
 }
 
-impl<T> AsyncStreamContinuation<T> {
+impl<T> NurseryContinuation<T> {
     fn new() -> Self {
-        let fiber_id = Scheduler::current_id();
-        let fallback_priority = Scheduler::current_priority();
+        let scheduler = Scheduler::as_static_mut();
+        let fiber_id = scheduler.current_id_sched();
+        let fallback_priority = scheduler.priority_of_current_sched();
         let inner = alloc_inner::<T>(fiber_id, fallback_priority);
         Self { inner }
     }
 }
 
-impl<T> AsyncStreamContinuation<T> {
+impl<T> NurseryContinuation<T> {
     fn start(&self) {
         unsafe {
             self.inner
@@ -259,7 +249,7 @@ impl<T> AsyncStreamContinuation<T> {
     }
 }
 
-impl<T> Clone for AsyncStreamContinuation<T> {
+impl<T> Clone for NurseryContinuation<T> {
     fn clone(&self) -> Self {
         let inner = unsafe { self.inner.as_ref() };
         inner.total_ref_count.fetch_add(1, Ordering::Relaxed);
@@ -267,7 +257,7 @@ impl<T> Clone for AsyncStreamContinuation<T> {
     }
 }
 
-impl<T> Drop for AsyncStreamContinuation<T> {
+impl<T> Drop for NurseryContinuation<T> {
     fn drop(&mut self) {
         let inner = unsafe { self.inner.as_ref() };
         let prev_handles = inner.total_ref_count.fetch_sub(1, Ordering::AcqRel);
@@ -281,7 +271,7 @@ impl<T> Drop for AsyncStreamContinuation<T> {
     }
 }
 
-impl<T> AsyncStreamContinuation<T> {
+impl<T> NurseryContinuation<T> {
     fn finish(&mut self) {
         let inner = unsafe { self.inner.as_mut() };
         if inner.termination_status.is_none() {
@@ -291,16 +281,17 @@ impl<T> AsyncStreamContinuation<T> {
         }
     }
 
-    /// Suspends the current fiber until the `AsyncStreamContinuation` passed to `body`
+    /// Suspends the current fiber until the `NurseryContinuation` passed to `body`
     /// is resumed with a `Result<T>`.
     ///
     /// If `body` resumes the continuation synchronously before returning, the fiber
     /// continues immediately without suspending.
     #[track_caller]
     fn next(&mut self) -> Option<T> {
-        let fiber_id = Scheduler::current_id().expect("next called outside fiber context");
-        let fallback_priority =
-            Scheduler::priority_of(fiber_id).expect("next called outside fiber context");
+        let scheduler = Scheduler::as_static_mut();
+        let current_fiber = scheduler.current_fiber_sched().expect("next called outside fiber context");
+        let fiber_id = current_fiber.id;
+        let fallback_priority = current_fiber.priority;
 
         let inner = unsafe { self.inner.as_mut() };
         inner.fallback_priority.replace(fallback_priority);
@@ -327,11 +318,11 @@ impl<T> AsyncStreamContinuation<T> {
                         if inner.pending_count.load(Ordering::Relaxed) == 0 {
                             return None;
                         }
-                        Scheduler::as_static_mut().suspend_sched(fiber_id);
+                        scheduler.suspend_sched(fiber_id);
                     }
                 }
                 STATE_SUSPENDED => {
-                    Scheduler::as_static_mut().yield_from_sched(fiber_id);
+                    scheduler.yield_from_sched(fiber_id);
                 }
                 STATE_NONEMPTY => {
                     let result = inner.result.pop_front();
@@ -356,7 +347,7 @@ impl<T> AsyncStreamContinuation<T> {
                 }
                 other => {
                     panic!(
-                        "CONTINUATION MISUSE: AsyncStreamContinuation entered invalid state {other}"
+                        "CONTINUATION MISUSE: NurseryContinuation entered invalid state {other}"
                     );
                 }
             }

@@ -50,12 +50,36 @@ pub(crate) extern "C" fn fiber_trampoline(id: usize) {
 }
 
 impl Scheduler {
-    pub(crate) fn spawn_sched<T, Func: FnOnce() -> T>(
-        &mut self,
-        priority: FiberPriority,
-        f: Func,
-    ) -> Option<Task<T>> {
+    pub(crate) fn new() -> Self {
+        let idle_backend = IdleBackend::detect();
+        let tsc_ticks_per_us = *CLOCKFREQ_PER_MICRO_SEC;
+        println!(
+            "[Scheduler] Backend: {:?} | TSC Rate: {} ticks/us",
+            idle_backend, tsc_ticks_per_us
+        );
+
+        Self {
+            fibers: Vec::new(),
+            // Max-heap: highest FiberPriority is popped first.
+            ready_queue: PriorityQueue::new_gt(),
+            sleep_heap: PriorityQueue::new_lt(),
+            current_fiber: None,
+            tsc_ticks_per_us,
+            idle_backend,
+            yielder: Yielder::new_locked(),
+        }
+    }
+
+    pub(crate) fn spawn_child_task<T, F: FnOnce() -> T>(&mut self, priority: FiberPriority, f: F) -> Task<T> {
         self.spawn_sched_with(true, true, priority, f)
+    }
+
+    pub(crate) fn spawn_task<T, F: FnOnce() -> T>(&mut self, priority: FiberPriority, f: F) -> Task<T> {
+        self.spawn_sched_with(false, true, priority, f)
+    }
+
+    pub(crate) fn spawn_non_child_task<T, F: FnOnce() -> T>(&mut self, priority: FiberPriority, f: F) -> Task<T> {
+        self.spawn_sched_with(false, false, priority, f)
     }
 }
 
@@ -82,13 +106,13 @@ impl Scheduler {
         }
     }
 
-    pub(crate) fn spawn_sched_with<T, Func: FnOnce() -> T>(
+    fn spawn_sched_with<T, Func: FnOnce() -> T>(
         &mut self,
         add_child_and_parent: bool,
         add_task_local: bool,
         priority: FiberPriority,
         f: Func,
-    ) -> Option<Task<T>> {
+    ) -> Task<T> {
         let id = FiberID::new();
         let mut task = Task::new(id);
 
@@ -106,7 +130,7 @@ impl Scheduler {
         self.link_spawned_fiber(id, add_child_and_parent, add_task_local);
         _ = self.ready_queue.push(FiberEntry::new(priority, id));
 
-        Some(task)
+        task
     }
 }
 
@@ -144,26 +168,6 @@ impl Scheduler {
 
         self.current_fiber = None;
         Context::switch_raw(old_ctx, unsafe { &*MAIN_CTX });
-    }
-
-    pub(crate) fn new() -> Self {
-        let idle_backend = IdleBackend::detect();
-        let tsc_ticks_per_us = *CLOCKFREQ_PER_MICRO_SEC;
-        println!(
-            "[Scheduler] Backend: {:?} | TSC Rate: {} ticks/us",
-            idle_backend, tsc_ticks_per_us
-        );
-
-        Self {
-            fibers: Vec::new(),
-            // Max-heap: highest FiberPriority is popped first.
-            ready_queue: PriorityQueue::new_gt(),
-            sleep_heap: PriorityQueue::new_lt(),
-            current_fiber: None,
-            tsc_ticks_per_us,
-            idle_backend,
-            yielder: Yielder::new_locked(),
-        }
     }
 
     pub(crate) fn run_sched(&mut self) {
@@ -313,16 +317,37 @@ impl Scheduler {
         }
     }
 
-    pub(crate) fn current_fiber_sched() -> Option<&'static Fiber> {
-        let sched = Scheduler::as_static_mut();
-        let id = sched.current_fiber.expect("Called outside fiber");
-        sched.get_at(id)
+    pub(crate) fn in_fiber_context(&self) {
+        self.current_fiber.expect("Called outside fiber");
     }
 
-    pub(crate) fn current_mut_fiber_sched() -> Option<&'static mut Fiber> {
-        let sched = Scheduler::as_static_mut();
-        let id = sched.current_fiber.expect("Called outside fiber");
-        sched.get_at_mut(id)
+    /// Return priority of the given fiber by ID
+    pub(crate) fn priority_of_sched(&self, id: FiberID) -> Option<FiberPriority> {
+        self.get_at(id).map(|f| f.priority)
+    }
+
+    /// Return priority of the given fiber by ID
+    pub(crate) fn priority_of_current_sched(&self) -> Option<FiberPriority> {
+        let id = self.current_fiber?;
+        self.get_at(id).map(|f| f.priority)
+    }
+
+    pub(crate) fn current_fiber_sched(&self) -> Option<&Fiber> {
+        let id = self.current_fiber?;
+        self.get_at(id)
+    }
+
+    pub(crate) fn current_mut_fiber_sched(&mut self) -> Option<&mut Fiber> {
+        let id = self.current_fiber?;
+        self.get_at_mut(id)
+    }
+
+    pub(crate) fn get_fiber_at_sched(&self, id: FiberID) -> Option<&Fiber> {
+        self.get_at(id)
+    }
+
+    pub(crate) fn get_mut_fiber_at_sched(&mut self, id: FiberID) -> Option<&mut Fiber> {
+        self.get_at_mut(id)
     }
 
     pub(crate) fn sleep_for_sched(&mut self, id: FiberID, us: Duration) {
@@ -347,12 +372,12 @@ impl Scheduler {
     }
 
     #[inline(always)]
-    pub(crate) fn get_at(&self, id: FiberID) -> Option<&Fiber> {
+    fn get_at(&self, id: FiberID) -> Option<&Fiber> {
         self.fibers.iter().find(|fiber| id == fiber.id)
     }
 
     #[inline(always)]
-    pub(crate) fn get_at_mut(&mut self, id: FiberID) -> Option<&mut Fiber> {
+    fn get_at_mut(&mut self, id: FiberID) -> Option<&mut Fiber> {
         self.fibers.iter_mut().find(|fiber| id == fiber.id)
     }
 

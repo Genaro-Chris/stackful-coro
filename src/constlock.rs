@@ -113,13 +113,11 @@ impl<T, F: FnOnce() -> T> ConstLazyLock<T, F> {
         }
     }
 
-    pub unsafe fn get_unchecked(this: &ConstLazyLock<T, F>) -> &T {
-        debug_assert!(this.once.load(Ordering::SeqCst) > 0);
+    unsafe fn get_unchecked(this: &ConstLazyLock<T, F>) -> &T {
         unsafe { &(*this.data.get()).value }
     }
 
-    pub unsafe fn get_mut_unchecked(this: &mut ConstLazyLock<T, F>) -> &mut T {
-        debug_assert!(this.once.load(Ordering::SeqCst) > 0);
+    unsafe fn get_mut_unchecked(this: &mut ConstLazyLock<T, F>) -> &mut T {
         unsafe { &mut this.data.get_mut().value }
     }
 }

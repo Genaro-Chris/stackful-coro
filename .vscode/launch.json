@@ -5,26 +5,26 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Debug executable 'gemini'",
+            "name": "Debug executable 'stackful-coro'",
             "type": "lldb",
             "request": "launch",
             "cargo": {
                 "args": [
                     "run",
-                    "--bin=gemini"
+                    "--bin=stackful-coro"
                 ]
             },
             "args": []
         },
         {
-            "name": "Release executable 'gemini'",
+            "name": "Release executable 'stackful-coro'",
             "type": "lldb",
             "request": "launch",
             "cargo": {
                 "args": [
                     "run",
                     "-r",
-                    "--bin=gemini"
+                    "--bin=stackful-coro"
                 ]
             },
             "args": []

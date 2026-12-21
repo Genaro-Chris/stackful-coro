@@ -1,7 +1,6 @@
 use core::time::Duration;
 
 use crate::{
-    fiber::Fiber,
     fiber_utils::{FiberID, FiberPriority},
     scheduler::Scheduler,
     task::Task,
@@ -9,94 +8,67 @@ use crate::{
 
 impl Scheduler {
     /// Public API: Spawn a new task into the scheduler from inside a fiber
-    pub fn spawn<T, Func: FnOnce() -> T>(priority: FiberPriority, f: Func) -> Option<Task<T>> {
-        Scheduler::as_static_mut().spawn_sched(priority, f)
+    pub fn spawn<T, Func: FnOnce() -> T>(priority: FiberPriority, f: Func) -> Task<T> {
+        Scheduler::as_static_mut().spawn_task(priority, f)
+    }
+
+    /// Public API: Spawn a new task into the scheduler from inside a fiber inheriting
+    /// tasklocal and is the child task of the current fiber
+    pub fn spawn_async<T, Func: FnOnce() -> T>(f: Func) -> Task<T> {
+        let scheduler = Scheduler::as_static_mut();
+        let priority = scheduler.priority_of_current_sched().expect("Called outside fiber");
+        scheduler.spawn_child_task(priority, f)
+    }
+
+    /// Public API: Spawn a new task into the scheduler from inside a fiber without inheriting
+    /// tasklocal and not the child task of the current fiber
+    pub fn spawn_detached<T, Func: FnOnce() -> T>(priority: FiberPriority, f: Func) -> Task<T> {
+        Scheduler::as_static_mut().spawn_non_child_task(priority, f)
     }
 
     /// Public API: Yield current fiber cooperatively without sleeping
     pub fn yield_now() {
-        let id = Scheduler::current_id().expect("Called outside fiber");
-        Scheduler::as_static_mut().yield_from_sched(id);
-    }
-
-    pub fn cancel_fiber() {
-        let id = Scheduler::current_id().expect("Called outside fiber");
-        Scheduler::as_static_mut().cancel_fiber_sched(id);
-    }
-
-    /// Public API: Yield current fiber cooperatively without sleeping
-    pub fn is_cancelled() -> Option<bool> {
-        let id = Scheduler::current_id().expect("Called outside fiber");
-        Scheduler::as_static_mut().is_cancelled_sched(id)
-    }
-
-    /// Public API: Get current running fiber, if any. Returns `None` if called outside a fiber.
-    pub fn current_fiber<'a>() -> Option<&'a Fiber> {
-        Scheduler::current_fiber_sched()
-    }
-
-    /// Public API: Get current running fiber, if any. Returns `None` if called outside a fiber.
-    pub fn current_mut_fiber<'a>() -> Option<&'a mut Fiber> {
-        Scheduler::current_mut_fiber_sched()
-    }
-
-    /// Return the ID of the currently executing fiber.
-    pub fn current_id() -> Option<FiberID> {
-        Scheduler::as_static_mut().current_id_sched()
-    }
-
-    /// Return the parent ID of the given fiber, if any.
-    pub fn parent_of(id: FiberID) -> Option<FiberID> {
-        Scheduler::as_static_mut().get_at(id).and_then(|f| f.parent)
-    }
-
-    /// Return the task-local parent ID of the given fiber, if any.
-    pub(crate) fn task_local_parent_of(id: FiberID) -> Option<FiberID> {
-        Scheduler::as_static_mut().task_local_parent_of_sched(id)
-    }
-
-    /// Return the parent ID of the currently executing fiber, if any.
-    pub fn current_parent() -> Option<FiberID> {
-        let id = Self::current_id()?;
-        Self::parent_of(id)
+        let sched = Scheduler::as_static_mut();
+        let id = sched.current_id_sched().expect("Called outside fiber");
+        sched.yield_from_sched(id);
     }
 
     /// Public API: Sleep current fiber in pure userspace for `us` microseconds
     pub fn sleep_for(us: Duration) {
-        let id = Scheduler::current_id().expect("Called outside fiber");
-        Scheduler::as_static_mut().sleep_for_sched(id, us);
-    }
-
-    /// Suspend current fiber cooperatively until explicitly woken up
-    pub fn suspend_current() {
-        let id = Scheduler::current_id().expect("Called outside fiber");
-        Scheduler::as_static_mut().suspend_sched(id);
-    }
-
-    /// Suspend current fiber cooperatively until explicitly woken up
-    pub fn suspend_fiber(id: FiberID) {
-        Scheduler::as_static_mut().suspend_sched(id);
-    }
-
-    /// Wake a suspended fiber by id and priority, re-enqueuing it into the ready queue
-    pub fn wake_fiber(id: FiberID, priority: FiberPriority) {
-        Scheduler::as_static_mut().resume_fiber_sched(id, priority);
-    }
-
-    /// Return priority of the currently executing fiber
-    pub fn current_priority() -> Option<FiberPriority> {
         let sched = Scheduler::as_static_mut();
-        let id = sched.current_id_sched()?;
-        sched.get_at(id).map(|f| f.priority)
-    }
-
-    /// Return priority of the given fiber by ID
-    pub fn priority_of(id: FiberID) -> Option<FiberPriority> {
-        Scheduler::as_static_mut().get_at(id).map(|f| f.priority)
+        let id = sched.current_id_sched().expect("Called outside fiber");
+        sched.sleep_for_sched(id, us);
     }
 
     /// Public API: Runs the scheduler so the fibers can start running
     pub(crate) fn run() {
         Scheduler::as_static_mut().run_sched();
     }
+}
+
+#[derive(Debug)]
+pub struct UnsafeCurrentFiber {
+    id: FiberID,
+    priority: FiberPriority,
+}
+
+impl UnsafeCurrentFiber {
+    fn new() -> Option<Self> {
+        let sched = Scheduler::as_static_mut();
+        let id = sched.current_id_sched()?;
+        let priority = sched.priority_of_current_sched()?;
+        Some(Self { id, priority })
+    }
+
+    pub fn get_id(&self) -> FiberID {
+        self.id
+    }
+
+    pub fn get_priority(&self) -> FiberPriority {
+        self.priority
+    }
+}
+
+pub fn get_unsafe_current_fiber() -> Option<UnsafeCurrentFiber> {
+    UnsafeCurrentFiber::new()
 }

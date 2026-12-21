@@ -1,7 +1,13 @@
 use core::{arch::naked_asm, ptr::NonNull};
 
 use crate::{
-    context::Context, fiber_utils::{FiberID, FiberPriority, FiberState}, fnimpl::FnImpl, fibermutex::MutexState, stackalloc::StackAllocation, scheduler::{Scheduler, fiber_trampoline}, vec::Vec,
+    context::Context,
+    fiber_utils::{FiberID, FiberPriority, FiberState},
+    fibermutex::MutexState,
+    fnimpl::FnImpl,
+    scheduler::{Scheduler, fiber_trampoline},
+    stackalloc::StackAllocation,
+    vec::Vec,
 };
 
 const STACK_SIZE: usize = 4 * 1024 * 1024;
@@ -90,13 +96,16 @@ impl<F: FnOnce(*mut ())> Fiber<F> {
 
 impl<F> Fiber<F> {
     pub(crate) fn cancel(&mut self) -> bool {
+        let scheduler = Scheduler::as_static_mut();
         let was_cancelled = self.cancelled;
         self.cancelled = true;
         if self.state == FiberState::Sleeping {
             self.state = FiberState::Available;
-            Scheduler::as_static_mut().wake_sleeping_fiber(self.id, self.priority);
+            scheduler.wake_sleeping_fiber(self.id, self.priority);
         }
-        Self::apply_to_children_of(self.id, |child| _ = child.cancel());
+        self.apply_to_children_of(|child| {
+            child.cancel();
+        });
         !was_cancelled
     }
 
@@ -113,12 +122,12 @@ impl<F> Fiber<F> {
     }
 
     pub(crate) fn increase_priority(&mut self) {
-        self.base_priority = FiberPriority::HIGH;
+        let scheduler = Scheduler::as_static_mut();
         if self.priority < FiberPriority::HIGH {
             self.priority = FiberPriority::HIGH;
         }
-        Scheduler::as_static_mut().reshuffle_id(self.id, self.priority);
-        Self::apply_to_children_of(self.id, |child| {
+        scheduler.reshuffle_id(self.id, self.priority);
+        self.apply_to_children_of(|child| {
             child.increase_priority();
         });
     }
@@ -142,23 +151,20 @@ impl<F> Fiber<F> {
     }
 
     pub(crate) fn wait_for_children(&self) {
-        Scheduler::as_static_mut().wait_for_children_sched(self.id);
+        let scheduler = Scheduler::as_static_mut();
+        scheduler.wait_for_children_sched(self.id);
     }
 
-    pub(crate) fn apply_to_children_of(fiber_id: FiberID, func: impl Fn(&mut Fiber)) {
-        let Some(fiber) = Scheduler::as_static_mut().get_at(fiber_id) else {
-            return;
-        };
-
-        fiber.children.iter().for_each(|child_id| {
-            let Some(child) = Scheduler::as_static_mut().get_at_mut(*child_id) else {
+    pub(crate) fn apply_to_children_of(&mut self, func: impl Fn(&mut Fiber)) {
+        let scheduler = Scheduler::as_static_mut();
+        self.children.iter().for_each(move |child_id| {
+            let Some(child) = scheduler.get_mut_fiber_at_sched(*child_id) else {
                 return;
             };
             func(child)
         });
     }
 }
-
 
 #[unsafe(naked)]
 extern "C" fn skip() {
@@ -169,16 +175,12 @@ extern "C" fn skip() {
 fn wrap_task<T>(f: impl FnOnce() -> T) -> impl FnOnce(*mut ()) {
     move |raw_ptr| {
         let fiber = unsafe { &mut *raw_ptr.cast::<Fiber>() };
-        /* #[cfg(debug_assertions)]
-        println!("[{:?}] started", _fid); */
         let result = f();
         unsafe {
             if !fiber.result_ptr.is_null() {
                 fiber.result_ptr.cast::<T>().write(result);
             }
         }
-        /* #[cfg(debug_assertions)]
-        println!("[{:?}] ended", _fid); */
     }
 }
 

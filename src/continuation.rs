@@ -91,9 +91,10 @@ unsafe fn dealloc_inner<Success, ErrorType>(ptr: NonNull<ContinuationInner<Succe
 
 #[inline]
 fn wake_waiter<Success, ErrorType>(inner: &ContinuationInner<Success, ErrorType>) {
+    let scheduler = Scheduler::as_static_mut();
     if inner.waiter_alive.load(Ordering::Acquire) {
-        let priority = Scheduler::priority_of(inner.fiber_id).unwrap_or(inner.fallback_priority);
-        Scheduler::wake_fiber(inner.fiber_id, priority);
+        let priority = scheduler.priority_of_sched(inner.fiber_id).unwrap_or(inner.fallback_priority);
+        scheduler.resume_fiber_sched(inner.fiber_id, priority);
     }
 }
 
@@ -334,10 +335,10 @@ pub fn with_checked_throwing_continuation<Success, ErrorType, F>(
 where
     F: FnOnce(CheckedContinuation<Success, ErrorType>),
 {
-    let fiber_id = Scheduler::current_id()
-        .expect("with_checked_throwing_continuation called outside fiber context");
-    let fallback_priority = Scheduler::priority_of(fiber_id)
-        .expect("with_checked_throwing_continuation called outside fiber context");
+    let scheduler = Scheduler::as_static_mut();
+    let current_fiber = scheduler.current_fiber_sched().expect("with_checked_throwing_continuation called outside fiber context");
+    let fiber_id = current_fiber.id;
+    let fallback_priority = current_fiber.priority;
     let created_at = Location::caller();
 
     let continuation = CheckedContinuation::new(fiber_id, fallback_priority, created_at);
@@ -362,9 +363,9 @@ where
 
     while state == STATE_SUSPENDED || state == STATE_RESUMING {
         if state == STATE_SUSPENDED {
-            Scheduler::as_static_mut().suspend_sched(fiber_id);
+            scheduler.suspend_sched(fiber_id);
         } else {
-            Scheduler::as_static_mut().yield_from_sched(fiber_id);
+            scheduler.yield_from_sched(fiber_id);
         }
         state = inner.state.load(Ordering::Acquire);
     }
@@ -374,7 +375,7 @@ where
             let result = inner.result.replace(MaybeUninit::uninit());
             inner.state.store(STATE_CONSUMED, Ordering::Release);
             drop_waiter(inner);
-            Scheduler::as_static_mut().resume_fiber_sched(fiber_id, fallback_priority);
+            scheduler.resume_fiber_sched(fiber_id, fallback_priority);
             result.assume_init()
         },
         STATE_LEAKED => {

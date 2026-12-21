@@ -52,7 +52,10 @@ mod yielder;
 
 use core::time::Duration;
 
-use crate::{fiber_utils::FiberPriority, fiber_main::fiber_main, scheduler::Scheduler};
+use crate::{
+    fiber_main::fiber_main, fiber_utils::FiberPriority, sched_utils::get_unsafe_current_fiber,
+    scheduler::Scheduler,
+};
 
 task_local! {
     static MY_VALUE: u32;
@@ -60,10 +63,10 @@ task_local! {
 
 pub(crate) fn entry(_: usize, _: *const *mut u8, _: *const *mut u8) -> usize {
     fiber_main(|| {
-        let Some(main_fiber) = Scheduler::current_fiber() else {
+        let Some(main_fiber) = get_unsafe_current_fiber() else {
             return;
         };
-        println!("[First Main fiber {:?}]", main_fiber.id);
+        println!("[First Main fiber {:?}]", main_fiber);
         MY_VALUE.scope(99, || {
             assert_eq!(*MY_VALUE, 99);
             println!("Asserted in scope");
@@ -71,53 +74,52 @@ pub(crate) fn entry(_: usize, _: *const *mut u8, _: *const *mut u8) -> usize {
                 assert_eq!(*MY_VALUE, 99);
                 println!("Assert inside scope");
 
-                if let Some(task) = Scheduler::spawn(FiberPriority::LOW, || 999) {
+                {
+                    let task = Scheduler::spawn(FiberPriority::LOW, || 999);
                     println!("First task got {}", task.await_result());
                 }
 
-                Scheduler::spawn(FiberPriority::MEDIUM, || {
-                    let Some(fiber) = Scheduler::current_fiber() else {
+                Scheduler::spawn_async(|| {
+                    let Some(fiber) = get_unsafe_current_fiber() else {
                         return;
                     };
 
                     for i in 1..=3 {
-                        println!("[{:?}] Tick {} -> sleeping 2s", fiber.id, i);
+                        println!("[{:?}] Tick {} -> sleeping 2s", fiber, i);
                         Scheduler::sleep_for(Duration::from_secs(2));
-                        println!("[{:?}] Tick {} done sleeping for 2s", fiber.id, i);
+                        println!("[{:?}] Tick {} done sleeping for 2s", fiber, i);
                     }
-                    println!("[{:?}] Done!", fiber.id);
+                    println!("[{:?}] Done!", fiber);
                 });
 
                 Scheduler::spawn(FiberPriority::HIGH, || {
-                    let Some(fiber) = Scheduler::current_fiber() else {
+                    let Some(fiber) = get_unsafe_current_fiber() else {
                         return;
                     };
                     println!("Before change {}", *MY_VALUE);
 
                     for i in 1..=5 {
-                        println!("[{:?}] Fast tick {} -> sleeping 1s", fiber.id, i);
+                        println!("[{:?}] Fast tick {} -> sleeping 1s", fiber, i);
                         Scheduler::sleep_for(Duration::from_secs(1));
-                        println!("[{:?}] Tick {} done sleeping for 1s", fiber.id, i);
+                        println!("[{:?}] Tick {} done sleeping for 1s", fiber, i);
                     }
-                    println!("[{:?}] Done!", fiber.id);
+                    println!("[{:?}] Done!", fiber);
                 });
 
                 Scheduler::yield_now();
 
-                let Some(task) = Scheduler::spawn(FiberPriority::LOW, || {
-                    let Some(fiber) = Scheduler::current_fiber() else {
+                let task = Scheduler::spawn(FiberPriority::LOW, || {
+                    let Some(fiber) = get_unsafe_current_fiber() else {
                         panic!("no fiber");
                     };
-                    println!("Last [{:?}] sleeping for 1s", fiber.id);
+                    println!("Last [{:?}] sleeping for 1s", fiber);
                     Scheduler::sleep_for(Duration::from_secs(1));
-                    println!("Last [{:?}] done sleeping for 1s", fiber.id);
-                    println!("Last [{:?}] result {}", fiber.id, 678);
+                    println!("Last [{:?}] done sleeping for 1s", fiber);
+                    println!("Last [{:?}] result {}", fiber, 678);
                     678
-                }) else {
-                    return;
-                };
+                });
                 let res = task.await_result();
-                println!("[Main fiber {:?}] got {res}", main_fiber.id);
+                println!("[Main fiber {:?}] got {res}", main_fiber);
             });
         });
     });

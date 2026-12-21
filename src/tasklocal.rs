@@ -54,7 +54,8 @@ impl<T> TaskLocal<T> {
     ///
     /// Returns `Err(value)` if called outside of a fiber context.
     pub fn try_register(&self, value: T) -> Result<Option<T>, T> {
-        let Some(current_id) = Scheduler::current_id() else {
+        let scheduler = Scheduler::as_static_mut();
+        let Some(current_id) = scheduler.current_id_sched() else {
             return Err(value);
         };
         let Some(mut guard) = self.storage.try_lock() else {
@@ -99,13 +100,14 @@ impl<T> TaskLocal<T> {
     where
         F: FnOnce(&T) -> R,
     {
-        let mut fiber_id = Scheduler::current_id()?;
+        let scheduler = Scheduler::as_static_mut();
+        let mut fiber_id = scheduler.current_id_sched()?;
         let guard = self.storage.lock();
         loop {
             if let Some(entry) = guard.iter().find(|entry| entry.fiber_id == fiber_id) {
                 return Some(f(&entry.value));
             }
-            fiber_id = Scheduler::task_local_parent_of(fiber_id)?;
+            fiber_id = scheduler.task_local_parent_of_sched(fiber_id)?;
         }
     }
 
@@ -118,19 +120,21 @@ impl<T> TaskLocal<T> {
     where
         F: FnOnce(&mut T) -> R,
     {
-        let mut fiber_id = Scheduler::current_id()?;
+        let scheduler = Scheduler::as_static_mut();
+        let mut fiber_id = scheduler.current_id_sched()?;
         let mut guard = self.storage.lock();
         loop {
             if let Some(entry) = guard.iter_mut().find(|entry| entry.fiber_id == fiber_id) {
                 return Some(f(&mut entry.value));
             }
-            fiber_id = Scheduler::task_local_parent_of(fiber_id)?;
+            fiber_id = scheduler.task_local_parent_of_sched(fiber_id)?;
         }
     }
 
     /// Returns `true` if a value is visible to the current fiber.
     pub fn is_set(&self) -> bool {
-        let Some(mut fiber_id) = Scheduler::current_id() else {
+        let scheduler = Scheduler::as_static_mut();
+        let Some(mut fiber_id) = scheduler.current_id_sched() else {
             return false;
         };
         let guard = self.storage.lock();
@@ -142,7 +146,7 @@ impl<T> TaskLocal<T> {
             {
                 return true;
             }
-            let Some(parent) = Scheduler::task_local_parent_of(fiber_id) else {
+            let Some(parent) = scheduler.task_local_parent_of_sched(fiber_id) else {
                 return false;
             };
             fiber_id = parent;
@@ -153,12 +157,13 @@ impl<T> TaskLocal<T> {
     ///
     /// When `f` returns, the previous registration state for the current fiber is restored.
     pub fn scope<R>(&self, value: T, f: impl FnOnce() -> R) -> R {
+        let scheduler = Scheduler::as_static_mut();
         let current_id =
-            Scheduler::current_id().expect("TaskLocal::scope called outside fiber context");
+            scheduler.current_id_sched().expect("TaskLocal::scope called outside fiber context");
         let prev = self.register_at(current_id, value);
         let res = f();
-        Scheduler::as_static_mut().wait_for_children_sched(current_id);
-        Scheduler::as_static_mut().wait_for_task_local_dependents(current_id);
+        scheduler.wait_for_children_sched(current_id);
+        scheduler.wait_for_task_local_dependents(current_id);
         self.unregister_at(current_id);
         if let Some(prev) = prev {
             self.register_at(current_id, prev);
@@ -201,8 +206,9 @@ impl<T> Default for TaskLocal<T> {
 impl<T> Deref for TaskLocal<T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
+        let scheduler = Scheduler::as_static_mut();
         let mut fiber_id =
-            Scheduler::current_id().expect("TaskLocal::deref called outside fiber context");
+            scheduler.current_id_sched().expect("TaskLocal::deref called outside fiber context");
         let _guard = self.storage.lock();
         loop {
             if let Some(entry) = self
@@ -213,7 +219,7 @@ impl<T> Deref for TaskLocal<T> {
             {
                 return &entry.value;
             }
-            fiber_id = Scheduler::task_local_parent_of(fiber_id)
+            fiber_id = scheduler.task_local_parent_of_sched(fiber_id)
                 .expect("TaskLocal value not set for current fiber or ancestors");
         }
     }
@@ -221,8 +227,9 @@ impl<T> Deref for TaskLocal<T> {
 
 impl<T> DerefMut for TaskLocal<T> {
     fn deref_mut<'a>(&'a mut self) -> &'a mut Self::Target {
+        let scheduler = Scheduler::as_static_mut();
         let mut fiber_id =
-            Scheduler::current_id().expect("TaskLocal::deref_mut called outside fiber context");
+            scheduler.current_id_sched().expect("TaskLocal::deref_mut called outside fiber context");
         let my_storage = self.storage.get_mut() as *mut VecDeque<TaskLocalEntry<T>>;
         let _guard = self.storage.lock();
         loop {
@@ -232,7 +239,7 @@ impl<T> DerefMut for TaskLocal<T> {
             {
                 return &mut entry.value;
             }
-            fiber_id = Scheduler::task_local_parent_of(fiber_id)
+            fiber_id = scheduler.task_local_parent_of_sched(fiber_id)
                 .expect("TaskLocal value not set for current fiber or ancestors");
         }
     }
