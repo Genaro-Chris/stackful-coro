@@ -1,10 +1,25 @@
-use core::time::Duration;
+use core::{
+    error::Error,
+    fmt::{self, Display, Formatter},
+    time::Duration,
+};
 
 use crate::{
     fiber_utils::{FiberID, FiberPriority},
     scheduler::Scheduler,
     task::Task,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SleepCancellationError;
+
+impl Display for SleepCancellationError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("sleep was cancelled")
+    }
+}
+
+impl Error for SleepCancellationError {}
 
 impl Scheduler {
     /// Public API: Spawn a new task into the scheduler from inside a fiber
@@ -16,7 +31,9 @@ impl Scheduler {
     /// tasklocal and is the child task of the current fiber
     pub fn spawn_async<T, Func: FnOnce() -> T>(f: Func) -> Task<T> {
         let scheduler = Scheduler::as_static_mut();
-        let priority = scheduler.priority_of_current_sched().expect("Called outside fiber");
+        let priority = scheduler
+            .priority_of_current_sched()
+            .expect("Called outside fiber");
         scheduler.spawn_child_task(priority, f)
     }
 
@@ -34,10 +51,11 @@ impl Scheduler {
     }
 
     /// Public API: Sleep current fiber in pure userspace for `us` microseconds
-    pub fn sleep_for(us: Duration) {
+    /// Returns `Err(SleepCancellationError)` if the fiber was cancelled before or during the sleep.
+    pub fn sleep_for(us: Duration) -> Result<(), SleepCancellationError> {
         let sched = Scheduler::as_static_mut();
         let id = sched.current_id_sched().expect("Called outside fiber");
-        sched.sleep_for_sched(id, us);
+        sched.sleep_for_sched(id, us)
     }
 
     /// Public API: Runs the scheduler so the fibers can start running
@@ -70,7 +88,9 @@ impl UnsafeCurrentFiber {
 
     pub fn is_cancelled(&self) -> bool {
         let sched = Scheduler::as_static_mut();
-        sched.get_fiber_at_sched(self.id).map(|f| f.is_cancelled())
+        sched
+            .get_fiber_at_sched(self.id)
+            .map(|f| f.is_cancelled())
             .unwrap_or(false)
     }
 }

@@ -9,6 +9,7 @@ use crate::{
     idlebackend::IdleBackend,
     pq::PriorityQueue,
     println,
+    sched_utils::SleepCancellationError,
     sleepentry::SleepEntry,
     task::Task,
     time::{CLOCKFREQ_PER_MICRO_SEC, cycles_to_ns, now},
@@ -359,13 +360,17 @@ impl Scheduler {
         self.get_at_mut(id)
     }
 
-    pub(crate) fn sleep_for_sched(&mut self, id: FiberID, us: Duration) {
+    pub(crate) fn sleep_for_sched(
+        &mut self,
+        id: FiberID,
+        us: Duration,
+    ) -> Result<(), SleepCancellationError> {
         let ticks_per_us = self.tsc_ticks_per_us;
         let Some(fiber) = self.get_at_mut(id) else {
-            return;
+            return Err(SleepCancellationError);
         };
         if fiber.is_cancelled() {
-            return;
+            return Err(SleepCancellationError);
         }
 
         let nanosecs = us.as_secs() * 1_000_000_000 + us.subsec_nanos() as u64 % 1_000_000_000;
@@ -374,6 +379,11 @@ impl Scheduler {
         fiber.state = FiberState::Sleeping;
         _ = self.sleep_heap.push(SleepEntry::new(wake_tsc, id));
         self.switch_to_next_or_main(id);
+        if self.get_at(id).is_some_and(|fiber| !fiber.is_cancelled()) {
+            Ok(())
+        } else {
+            Err(SleepCancellationError)
+        }
     }
 
     pub(crate) const fn current_id_sched(&self) -> Option<FiberID> {
