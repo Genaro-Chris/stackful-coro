@@ -34,14 +34,19 @@ pub(crate) extern "C" fn fiber_trampoline(id: usize) {
 
     let fid = FiberID::new_without(id);
 
-    let Some(fiber) = scheduler.get_at_mut(fid) else {
-        return;
-    };
-    if fiber.state != FiberState::Running {
-        return;
+    {
+        let Some(fiber) = scheduler.get_at_mut(fid) else {
+            return;
+        };
+        if fiber.state != FiberState::Running {
+            return;
+        }
+        fiber.execute();
     }
-    fiber.execute();
-    fiber.finish();
+    if let Some(fiber) = scheduler.get_at_mut(fid) {
+        fiber.wait_for_children(fid);
+        fiber.finish();
+    }
     scheduler.wake_task_local_waiters(fid);
     scheduler.wake_join_waiters(fid);
     scheduler.switch_to_next_or_main(fid);
