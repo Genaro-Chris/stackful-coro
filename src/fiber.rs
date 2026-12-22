@@ -149,7 +149,7 @@ impl<F> Fiber<F> {
     }
 
     pub(crate) fn add_child(&mut self, id: FiberID) {
-        _ = self.children.push(id);
+        self.children.push(id);
         if self.cancelled
             && let Some(child) = Scheduler::as_static_mut().get_mut_fiber_at_sched(id)
         {
@@ -173,7 +173,7 @@ impl<F> Fiber<F> {
 
     pub(crate) fn add_join_waiter(&mut self, id: FiberID) {
         if self.join_waiters.iter().position(|w| *w == id).is_none() {
-            let _ = self.join_waiters.push(id);
+            self.join_waiters.push(id);
         }
     }
 

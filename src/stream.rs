@@ -283,7 +283,7 @@ impl<T> AsyncStream<T> {
         if state == STATE_CONSUMED || state == STATE_NONEMPTY {
             if state == STATE_NONEMPTY {
                 let result = inner.result.pop_front();
-                if inner.result.len() == 0 {
+                if inner.result.is_empty() {
                     inner.state.store(
                         if inner.termination_status.is_some() {
                             STATE_CONSUMED
@@ -326,7 +326,7 @@ impl<T> AsyncStream<T> {
                 }
                 STATE_NONEMPTY => {
                     let result = inner.result.pop_front();
-                    if inner.result.len() == 0 {
+                    if inner.result.is_empty() {
                         inner.state.store(
                             if inner.termination_status.is_some() {
                                 STATE_CONSUMED

@@ -85,26 +85,19 @@ impl<T, F: Fn(&T, &T) -> bool> PriorityQueue<T, F> {
     }
 
     pub(crate) fn peek_when(&self, func: impl Fn(&T) -> bool) -> Option<&T> {
-        for (_, value) in self.storage.iter().enumerate().take(self.storage.len()) {
-            if func(value) {
-                return Some(value);
-            }
-        }
-        None
+        self.storage.iter().take(self.storage.len()).find(|&value| func(value)).map(|v| v as _)
     }
 
     pub(crate) fn peek_when_mut(&mut self, func: impl Fn(&mut T) -> bool) -> Option<&mut T> {
         let len = self.storage.len();
-        for (_, value) in self.storage.iter_mut().enumerate().take(len) {
-            if func(value) {
-                return Some(value);
-            }
-        }
-        None
+        self.storage
+            .iter_mut()
+            .take(len)
+            .find_map(|value| if func(value) { Some(value) } else { None })
     }
 
     pub fn top(&self) -> Option<&T> {
-        if self.storage.len() == 0 {
+        if self.storage.is_empty() {
             None
         } else {
             Some(&self.storage[0])
@@ -112,7 +105,7 @@ impl<T, F: Fn(&T, &T) -> bool> PriorityQueue<T, F> {
     }
 
     pub fn top_mut(&mut self) -> Option<&mut T> {
-        if self.storage.len() == 0 {
+        if self.storage.is_empty() {
             None
         } else {
             Some(&mut self.storage[0])
@@ -125,21 +118,21 @@ impl<T, F: Fn(&T, &T) -> bool> PriorityQueue<T, F> {
     }
 
     pub fn pop(&mut self) -> Option<T> {
-        if self.storage.len() == 0 {
+        if self.storage.is_empty() {
             return None;
         }
 
         let len = self.storage.len();
         self.storage.swap(0, len - 1);
         let result = self.storage.pop_back();
-        if self.storage.len() != 0 {
+        if !self.storage.is_empty() {
             self.down_heap(0);
         }
         result
     }
 
     pub fn pop_when<PFn: Fn(&T) -> bool>(&mut self, condition: PFn) -> Option<T> {
-        if self.storage.len() == 0 {
+        if self.storage.is_empty() {
             return None;
         }
 

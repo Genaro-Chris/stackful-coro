@@ -1358,10 +1358,10 @@ where
             sa1 == sb1 && sa2 == sb2
         } else if sa1.len() < sb1.len() {
             let mid = sa1.len();
-            sa1 == &sb1[..mid] && &sa2[..sb1.len() - mid] == &sb1[mid..] && &sa2[sb1.len() - mid..] == sb2
+            sa1 == &sb1[..mid] && sa2[..sb1.len() - mid] == sb1[mid..] && &sa2[sb1.len() - mid..] == sb2
         } else {
             let mid = sb1.len();
-            &sa1[..mid] == sb1 && &sa1[mid..] == &sb2[..sa1.len() - mid] && sa2 == &sb2[sa1.len() - mid..]
+            &sa1[..mid] == sb1 && sa1[mid..] == sb2[..sa1.len() - mid] && sa2 == &sb2[sa1.len() - mid..]
         }
     }
 }

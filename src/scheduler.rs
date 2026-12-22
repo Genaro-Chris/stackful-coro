@@ -144,7 +144,7 @@ impl Scheduler {
         }
 
         self.link_spawned_fiber(id, add_child_and_parent, add_task_local);
-        _ = self.ready_queue.push(FiberEntry::new(priority, id));
+        self.ready_queue.push(FiberEntry::new(priority, id));
 
         task
     }
@@ -239,7 +239,7 @@ impl Scheduler {
         };
         fiber.state = FiberState::Available;
         let priority = fiber.priority;
-        _ = self.ready_queue.push(FiberEntry::new(priority, id));
+        self.ready_queue.push(FiberEntry::new(priority, id));
 
         self.switch_to_next_or_main(id);
     }
@@ -308,7 +308,7 @@ impl Scheduler {
         let mut waiters = Vec::<FiberID>::new();
         if let Some(fiber) = self.get_at_mut(finished_id) {
             fiber.join_waiters.iter().for_each(|wid| {
-                let _ = waiters.push(*wid);
+                waiters.push(*wid);
             });
             fiber.join_waiters.clear();
         }
@@ -328,7 +328,7 @@ impl Scheduler {
             if self.yielder.is_locked() {
                 self.yielder.unlock();
             }
-            _ = self.ready_queue.push(FiberEntry::new(priority, id));
+            self.ready_queue.push(FiberEntry::new(priority, id));
         }
     }
 

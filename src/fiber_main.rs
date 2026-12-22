@@ -8,7 +8,7 @@ pub fn fiber_main<T: 'static>(func: impl FnOnce() -> T + 'static) -> T {
             Scheduler::run();
         });
 
-        task = Scheduler::spawn(FiberPriority::BACKGROUND, move || func());
+        task = Scheduler::spawn(FiberPriority::BACKGROUND, func);
     }
 
     task.get_result()

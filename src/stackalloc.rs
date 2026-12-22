@@ -44,7 +44,7 @@ impl StackAllocation {
     }
 
     pub(crate) fn end_offset(&self) -> *mut u8 {
-        unsafe { self.tptr.as_ptr().add(self.count as usize) }
+        unsafe { self.tptr.as_ptr().add(self.count) }
     }
 
     pub(crate) fn offset(&self, index: usize) -> *mut u8 {
@@ -52,7 +52,7 @@ impl StackAllocation {
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.count as usize
+        self.count
     }
 }
 
@@ -61,6 +61,6 @@ impl Drop for StackAllocation {
         if self.count == 0 {
             return;
         }
-        munmap(self.tptr.as_ptr().cast(), self.count as usize);
+        munmap(self.tptr.as_ptr().cast(), self.count);
     }
 }

@@ -206,11 +206,8 @@ impl<T> NurseryContinuation<T> {
             return YieldResult::Terminated;
         }
 
-        match inner.result.try_push_back(result) {
-            Err(dropped) => {
-                return YieldResult::Dropped(dropped);
-            }
-            Ok(()) => {}
+        if let Err(dropped) = inner.result.try_push_back(result) {
+            return YieldResult::Dropped(dropped);
         }
 
         state = inner.state.load(Ordering::Acquire);
@@ -326,7 +323,7 @@ impl<T> NurseryContinuation<T> {
                 }
                 STATE_NONEMPTY => {
                     let result = inner.result.pop_front();
-                    if inner.result.len() == 0 {
+                    if inner.result.is_empty() {
                         inner.state.store(
                             if inner.termination_status.is_some() {
                                 STATE_CONSUMED

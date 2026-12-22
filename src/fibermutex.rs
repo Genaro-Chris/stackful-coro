@@ -89,7 +89,7 @@ impl<T> Mutex<T> {
             let priority = scheduler.priority_of_sched(current_id)
                 .expect("Mutex::lock called outside fiber context");
             // Enqueue into mutex priority queue and suspend current fiber
-            _ = self
+            self
                 .state
                 .waiters
                 .borrow_mut()

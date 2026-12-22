@@ -43,7 +43,7 @@ impl<T> TaskLocal<T> {
         let prev = guard
             .pop_back_if(|entry| entry.fiber_id == at)
             .map(|e| e.value);
-        _ = guard.push_back(TaskLocalEntry {
+        guard.push_back(TaskLocalEntry {
             fiber_id: at,
             value,
         });
@@ -226,7 +226,7 @@ impl<T> Deref for TaskLocal<T> {
 }
 
 impl<T> DerefMut for TaskLocal<T> {
-    fn deref_mut<'a>(&'a mut self) -> &'a mut Self::Target {
+    fn deref_mut(&mut self) -> &mut Self::Target {
         let scheduler = Scheduler::as_static_mut();
         let mut fiber_id =
             scheduler.current_id_sched().expect("TaskLocal::deref_mut called outside fiber context");
