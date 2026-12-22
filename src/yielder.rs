@@ -1,91 +1,16 @@
 use core::{
-    arch::asm,
     sync::atomic::{AtomicU32, AtomicU64, Ordering},
     time::Duration,
 };
 
 use crate::{
     futex::{FutexFlags, futex_wait, futex_wait_for, futex_wake},
-    time::CLOCKFREQ_PER_MICRO_SEC,
+    time::{CLOCKFREQ_PER_MICRO_SEC, now},
 };
 
 #[inline]
 fn before(a: u64, b: u64) -> bool {
     (b as i64 - a as i64) > 0
-}
-
-struct CpuID {
-    eax: u32,
-    ebx: u32,
-    ecx: u32,
-    edx: u32,
-}
-
-impl CpuID {
-    fn new(a: u32, b: u32, c: u32, d: u32) -> Self {
-        Self {
-            eax: a,
-            ebx: b,
-            ecx: c,
-            edx: d,
-        }
-    }
-}
-
-#[inline]
-fn cpuid_count(leaf: u32, sub_leaf: u32) -> CpuID {
-    let eax: u32;
-    let ebx: u32;
-    let ecx: u32;
-    let edx: u32;
-
-    #[cfg(target_arch = "x86")]
-    unsafe {
-        asm!(
-            "mov {0}, ebx",
-            "cpuid",
-            "xchg {0}, ebx",
-            out(reg) ebx,
-            inout("eax") leaf => eax,
-            inout("ecx") sub_leaf => ecx,
-            out("edx") edx,
-            options(nostack, preserves_flags),
-        );
-    }
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        asm!(
-            "mov {0:r}, rbx",
-            "cpuid",
-            "xchg {0:r}, rbx",
-            out(reg) ebx,
-            inout("eax") leaf => eax,
-            inout("ecx") sub_leaf => ecx,
-            out("edx") edx,
-            options(nostack, preserves_flags),
-        );
-    }
-
-    CpuID::new(eax, ebx, ecx, edx)
-}
-
-fn cpuid(leaf: u32) -> CpuID {
-    cpuid_count(leaf, 0)
-}
-
-#[inline(always)]
-pub fn __rdtsc() -> u64 {
-    let lo: u32;
-    let hi: u32;
-    unsafe {
-        asm!(
-            "rdtsc",
-            out("eax") lo,
-            out("edx") hi,
-            options(nostack, nomem, preserves_flags)
-        );
-    }
-    (lo as u64) | ((hi as u64) << 32)
 }
 
 fn cpu_pause() {
@@ -132,17 +57,10 @@ impl Yielder {
 impl Yielder {
     const MAX_PAUSES: u64 = 64;
 
-    fn poll_delay(clocks: u64) {
-        let end_time = __rdtsc() + clocks;
-        while before(__rdtsc(), end_time) {
-            cpu_pause();
-        }
-    }
-
     fn do_yield_expo_and_jitter(&self) {
         let mut nb_pauses = self.nb_pauses.load(Ordering::Acquire);
         let max_cycles: u64 = *CLOCKFREQ_PER_MICRO_SEC;
-        let begin_tsc = __rdtsc();
+        let begin_tsc = now();
         let end_tsc = begin_tsc + max_cycles; // Max duration of the yield
         // jitter is in the range of [0;nbPauses-1].
         // We can use bitwise AND since nbPauses is a power of 2.
@@ -150,7 +68,7 @@ impl Yielder {
         // So subtracting we get a value between [1;nbPauses]
         let nb_pauses_this_loop = (nb_pauses) as isize - jitter;
         for _ in 1..=nb_pauses_this_loop {
-            if !before(__rdtsc(), end_tsc) {
+            if !before(now(), end_tsc) {
                 break;
             }
             cpu_pause();

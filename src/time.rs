@@ -8,6 +8,7 @@ use core::arch::asm;
 use core::arch::x86::{__rdtscp, _mm_lfence, _rdtsc};
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::{__rdtscp, _mm_lfence, _rdtsc};
+
 use core::time::Duration;
 
 use crate::{calibrate::calibrate_tsc_per_us, constlock::ConstLazyLock};
@@ -151,7 +152,8 @@ pub(crate) fn now() -> u64 {
     }
 }
 
-pub(crate) static CLOCKFREQ_PER_MICRO_SEC: ConstLazyLock<u64> = ConstLazyLock::new(calibrate_tsc_per_us);
+pub(crate) static CLOCKFREQ_PER_MICRO_SEC: ConstLazyLock<u64> =
+    ConstLazyLock::new(calibrate_tsc_per_us);
 
 const NANOS_TO_SECS: u64 = 1_000_000_000;
 
@@ -177,14 +179,13 @@ pub(crate) fn ms_to_cycle(ns: u128) -> u64 {
         .min(u64::MAX as u128) as u64
 }
 
-
 pub(crate) fn measure<F, R>(func: F) -> (R, Duration)
 where
     F: FnOnce() -> R,
 {
-    let start = now();
+    let start = now_serialized_start();
     let result = func();
-    let elapsed_ms = cycles_to_ns(now().saturating_sub(start));
+    let elapsed_ms = cycles_to_ns(now_serialized_end().saturating_sub(start));
 
     (result, Duration::from_nanos(elapsed_ms))
 }

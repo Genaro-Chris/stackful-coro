@@ -1,5 +1,3 @@
-use core::arch::asm;
-
 #[cfg(target_arch = "x86")]
 use core::arch::x86::__cpuid;
 #[cfg(target_arch = "x86_64")]
@@ -16,33 +14,16 @@ use core::arch::x86_64::__cpuid;
 const CALIBRATION_SPINS: u64 = 5_000_000;
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-#[inline(always)]
-pub fn __rdtsc() -> u64 {
-    let lo: u32;
-    let hi: u32;
-    unsafe {
-
-        asm!(
-            "rdtsc",
-            out("eax") lo,
-            out("edx") hi,
-            options(nostack, nomem, preserves_flags)
-        );
-    }
-    (lo as u64) | ((hi as u64) << 32)
-}
-
-#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 #[inline]
 unsafe fn read_tsc_ordered() -> u64 {
     #[cfg(target_arch = "x86")]
-    use core::arch::x86::__rdtscp;
+    use core::arch::x86::{__rdtscp, _rdtsc};
     #[cfg(target_arch = "x86_64")]
-    use core::arch::x86_64::__rdtscp;
+    use core::arch::x86_64::{__rdtscp, _rdtsc};
 
     unsafe {
         let mut aux = 0u32;
-        let _ = __rdtsc();
+        let _ = _rdtsc();
         __rdtscp(&mut aux)
     }
 }
@@ -51,6 +32,7 @@ unsafe fn read_tsc_ordered() -> u64 {
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
 fn read_aarch64_ticks() -> u64 {
+    use core::arch::asm;
     let ticks: u64;
     unsafe {
         asm!(
@@ -66,6 +48,7 @@ fn read_aarch64_ticks() -> u64 {
 #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
 #[inline(always)]
 fn read_riscv_cycles() -> u64 {
+    use core::arch::asm;
     #[cfg(target_arch = "riscv64")]
     unsafe {
         let cycles: u64;
@@ -100,6 +83,7 @@ fn read_riscv_cycles() -> u64 {
 #[cfg(all(target_arch = "arm", not(target_feature = "mclass")))]
 #[inline(always)]
 fn read_arm_cycles() -> u64 {
+    use core::arch::asm;
     let cycles: u32;
     unsafe {
         // MRC p15, 0, <Rt>, c9, c13, 0 -> Read PMCCNTR
@@ -183,19 +167,29 @@ fn calibrate_x86_tsc_linux() -> Option<u64> {
     };
 
     let tsc0 = unsafe { read_tsc_ordered() };
-    if syscall!(SyscallConstants::clock_gettime, CLOCK_MONOTONIC, &raw mut ts0 as i64) != 0 {
+    if syscall!(
+        SyscallConstants::clock_gettime,
+        CLOCK_MONOTONIC,
+        &raw mut ts0 as i64
+    ) != 0
+    {
         return None;
     }
 
-    let _ = syscall!(SyscallConstants::nanosleep, &raw const req as i64, 0);
+    syscall!(SyscallConstants::nanosleep, &raw const req as i64, 0);
 
     let tsc1 = unsafe { read_tsc_ordered() };
-    if syscall!(SyscallConstants::clock_gettime, CLOCK_MONOTONIC, &raw mut ts1 as i64) != 0 {
+    if syscall!(
+        SyscallConstants::clock_gettime,
+        CLOCK_MONOTONIC,
+        &raw mut ts1 as i64
+    ) != 0
+    {
         return None;
     }
 
-    let elapsed_ns = ((ts1.tv_sec - ts0.tv_sec) * 1_000_000_000
-        + (ts1.tv_nsec - ts0.tv_nsec)) as u64;
+    let elapsed_ns =
+        ((ts1.tv_sec - ts0.tv_sec) * 1_000_000_000 + (ts1.tv_nsec - ts0.tv_nsec)) as u64;
     let elapsed_tsc = tsc1.saturating_sub(tsc0);
 
     if elapsed_ns == 0 || elapsed_tsc == 0 {
@@ -262,10 +256,6 @@ fn calibrate_spin_fallback<F: Fn() -> u64>(read_counter: F, default_per_us: u64)
 pub(crate) fn calibrate_tsc_per_us() -> u64 {
     #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
     {
-        /* #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        if let Some(per_us) = calibrate_x86_tsc_linux() {
-            return per_us;
-        } */
 
         let res15 = __cpuid(0x15);
 
@@ -288,10 +278,16 @@ pub(crate) fn calibrate_tsc_per_us() -> u64 {
         }
 
         calibrate_x86_tsc_fallback()
+
+        /* #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if let Some(per_us) = calibrate_x86_tsc_linux() {
+            return per_us;
+        } */
     }
 
     #[cfg(target_arch = "aarch64")]
     {
+        use core::arch::asm;
         // CNTFRQ_EL0 is readable at EL1+ and at EL0 whenever CNTKCTL_EL1.EL0VCTEN/EL0PCTEN is set.
         let freq_hz: u64;
         unsafe {

@@ -13,6 +13,7 @@ use crate::{
     sleepentry::SleepEntry,
     task::Task,
     time::{CLOCKFREQ_PER_MICRO_SEC, cycles_to_ns, now},
+    timerqueue::TimerQueue,
     vec::Vec,
     yielder::Yielder,
 };
@@ -22,7 +23,7 @@ pub(crate) struct Scheduler {
     /// Max-heap ordered by `FiberPriority` — `pop()` always yields the
     /// highest-priority ready fiber.
     ready_queue: PriorityQueue<FiberEntry>,
-    sleep_heap: PriorityQueue<SleepEntry>,
+    sleep_queue: TimerQueue<SleepEntry>,
     current_fiber: Option<FiberID>,
     tsc_ticks_per_us: u64,
     idle_backend: IdleBackend,
@@ -65,7 +66,7 @@ impl Scheduler {
             fibers: Vec::new(),
             // Max-heap: highest FiberPriority is popped first.
             ready_queue: PriorityQueue::new_gt(),
-            sleep_heap: PriorityQueue::new_lt(),
+            sleep_queue: TimerQueue::new(),
             current_fiber: None,
             tsc_ticks_per_us,
             idle_backend,
@@ -204,7 +205,7 @@ impl Scheduler {
                 self.current_fiber = Some(fid);
                 Context::switch_raw(unsafe { &mut *MAIN_CTX }, new_ctx);
                 self.current_fiber = None;
-            } else if let Some(next_sleep) = self.sleep_heap.top() {
+            } else if let Some(next_sleep) = self.sleep_queue.top() {
                 // 3. All fibers are asleep! Block in kernel for longer sleeps on Linux,
                 // then finish short/remaining waits with the hardware idle backend.
                 let wake_tsc = next_sleep.get_wake_tsc();
@@ -223,7 +224,6 @@ impl Scheduler {
                 .is_some()
             {
                 self.yielder.lock();
-                // .lock_for(Duration::from_millis(self.tsc_ticks_per_us / 10));
             } else {
                 // No ready or sleeping fibers left
                 break;
@@ -245,16 +245,16 @@ impl Scheduler {
     }
 
     pub(crate) fn wake_sleeping_fiber(&mut self, id: FiberID, priority: FiberPriority) {
-        self.sleep_heap.pop_when(|entry| {
-            if entry.get_fiber_id() == id {
+        self
+            .sleep_queue
+            .pop_when(|entry| entry.get_fiber_id() == id)
+            .take_if(|entry| {
                 if self.yielder.is_locked() {
                     entry.unlock();
                 }
-                return true;
-            }
-            false
-        });
-        _ = self.ready_queue.push(FiberEntry::new(priority, id));
+                true
+            });
+        self.ready_queue.push(FiberEntry::new(priority, id));
     }
 
     pub(crate) fn cancel_fiber_sched(&mut self, id: FiberID) -> Option<bool> {
@@ -382,7 +382,8 @@ impl Scheduler {
         let delta_ticks = (nanosecs * ticks_per_us) / 1_000;
         let wake_tsc = now().saturating_add(delta_ticks);
         fiber.state = FiberState::Sleeping;
-        _ = self.sleep_heap.push(SleepEntry::new(wake_tsc, id));
+        let entry = SleepEntry::new(wake_tsc, id);
+        self.sleep_queue.schedule(wake_tsc, entry);
         self.switch_to_next_or_main(id);
         if self.get_at(id).is_some_and(|fiber| !fiber.is_cancelled()) {
             Ok(())
@@ -523,21 +524,13 @@ impl Scheduler {
 
     #[inline]
     fn wake_expired_sleepers(&mut self) {
-        if self.sleep_heap.top().is_none() {
-            return;
-        }
-        let now_value = now();
-        while let Some(entry) = self.sleep_heap.top()
-            && entry.get_wake_tsc() <= now_value
-        {
-            let entry = self.sleep_heap.pop().unwrap();
+        while let Some(entry) = self.sleep_queue.pop_expired() {
             let Some(fiber) = self.get_at_mut(entry.get_fiber_id()) else {
                 continue;
             };
             fiber.state = FiberState::Available;
             let ready_entry = FiberEntry::new(fiber.priority, fiber.id);
-            // Re-enqueue with the fiber's own priority.
-            _ = self.ready_queue.push(ready_entry);
+            self.ready_queue.push(ready_entry);
         }
     }
 }

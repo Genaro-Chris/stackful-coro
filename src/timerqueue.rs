@@ -1,29 +1,19 @@
-use core::{
-    cmp::Ordering,
-    ops::FnOnce,
-    option::Option::{self, None, Some},
-    time::Duration,
-};
+use core::cmp::Ordering;
 
 use crate::{
-    fnimpl::FnImpl,
     pq::PriorityQueue,
-    time::{CLOCKFREQ_PER_MICRO_SEC, ms_to_cycle, now},
+    time::{CLOCKFREQ_PER_MICRO_SEC, now},
 };
 
 const NS: u64 = 1u64 << 63;
 
-// ------------------------------------------------------------------
-// Timer queue
-// ------------------------------------------------------------------
-
-struct Entry<F = fn(())> {
-    callback: FnImpl<F>,
+struct TimerEntry<T> {
+    value: T,
     deadline: u64,
     id: u64,
 }
 
-impl Ord for Entry {
+impl<T> Ord for TimerEntry<T> {
     fn cmp(&self, other: &Self) -> Ordering {
         self.deadline
             .cmp(&other.deadline)
@@ -31,26 +21,27 @@ impl Ord for Entry {
     }
 }
 
-impl PartialOrd for Entry {
+impl<T> PartialOrd for TimerEntry<T> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
-impl PartialEq for Entry {
+
+impl<T> PartialEq for TimerEntry<T> {
     fn eq(&self, other: &Self) -> bool {
         self.deadline == other.deadline && self.id == other.id
     }
 }
 
-impl Eq for Entry {}
+impl<T> Eq for TimerEntry<T> {}
 
-pub struct TimerQueue {
-    entries: PriorityQueue<Entry>,
+pub struct TimerQueue<T> {
+    entries: PriorityQueue<TimerEntry<T>>,
     next_id: u64,
     tsc_hz: u64,
 }
 
-impl TimerQueue {
+impl<T> TimerQueue<T> {
     pub fn new() -> Self {
         Self {
             entries: PriorityQueue::new_lt(),
@@ -64,76 +55,51 @@ impl TimerQueue {
         self.tsc_hz
     }
 
-    // ---------- scheduling ----------
-
-    fn schedule_cycle<F>(&mut self, delay_cycles: u64, f: F) -> u64
-    where
-        F: FnOnce(),
-    {
-        let cb = FnImpl::from(move |_| f());
-        let deadline = now().wrapping_add(delay_cycles);
+    pub fn schedule(&mut self, deadline: u64, value: T) -> u64 {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         if self.next_id == 0 {
             self.next_id = 1;
         }
 
-        // Keep sorted by ascending deadline
-        self.entries.push(Entry {
-            callback: cb,
+        self.entries.push(TimerEntry {
+            value,
             deadline,
             id,
         });
         id
     }
 
-    pub fn schedule<F>(&mut self, delay: Duration, f: F) -> Option<u64>
-    where
-        F: FnOnce(),
-    {
-        if self.tsc_hz == 0 {
+    pub fn cancel(&mut self, id: u64) -> Option<T> {
+        self.entries
+            .pop_when(|entry| entry.id == id)
+            .map(|entry| entry.value)
+    }
+
+    pub fn pop_when(&mut self, condition: impl Fn(&T) -> bool) -> Option<T> {
+        self.entries
+            .pop_when(|entry| condition(&entry.value))
+            .map(|entry| entry.value)
+    }
+
+    pub fn pop_expired(&mut self) -> Option<T> {
+        let entry = self.entries.top()?;
+        let now_value = now();
+        if now_value.wrapping_sub(entry.deadline) >= NS {
             return None;
         }
-        let cycles = ms_to_cycle(delay.as_nanos());
-        Some(self.schedule_cycle(cycles, f))
+
+        self.entries.pop().map(|entry| entry.value)
     }
 
-    pub fn cancel(&mut self, id: u64) -> bool {
-        if id == 0 {
-            return false;
-        }
-        self.entries.pop_when(move |entry| entry.id == id).is_some()
-    }
-
-    pub fn poll(&mut self) {
-        if self.entries.len() == 0 {
-            return;
-        }
-
-        let Some(entry) = self.entries.pop() else {
-            return;
-        };
-
-        let now = now();
-
-        if now.wrapping_sub(entry.deadline) >= NS {
-            // The earliest timer is still in the future; keep it queued.
-            self.entries.push(entry);
-            return;
-        }
-
-        entry.callback.call_func(());
+    #[inline]
+    pub fn top(&self) -> Option<&T> {
+        self.entries.top().map(|entry| &entry.value)
     }
 
     #[inline]
     pub fn next_deadline(&self) -> Option<u64> {
-        self.entries.top().map(|e| e.deadline)
-    }
-
-    #[inline]
-    pub fn cycles_until_next(&self) -> u64 {
-        self.next_deadline()
-            .map_or(u64::MAX, |d| d.wrapping_sub(now()))
+        self.entries.top().map(|entry| entry.deadline)
     }
 
     #[inline]
