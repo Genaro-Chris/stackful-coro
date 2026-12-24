@@ -44,8 +44,10 @@ pub(crate) extern "C" fn fiber_trampoline(id: usize) {
         }
         fiber.execute();
     }
+    // Re-fetch the fiber after `execute()`: it may yield, allowing scheduler
+    // operations to mutate/reallocate `fibers`, so the earlier reference must
+    // not be carried across that call.
     if let Some(fiber) = scheduler.get_at_mut(fid) {
-        fiber.wait_for_children(fid);
         fiber.finish();
     }
     scheduler.wake_task_local_waiters(fid);

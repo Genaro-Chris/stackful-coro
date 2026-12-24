@@ -117,6 +117,9 @@ impl<F> Fiber<F> {
         if self.state == FiberState::Finished {
             return;
         }
+        if let Some(waiter_id) = Scheduler::as_static_mut().current_id_sched() && waiter_id != self.id {
+            self.wait_for_children(waiter_id);
+        }
         self.state = FiberState::Finished;
         if self.children_finished() {
             self.children.clear();
