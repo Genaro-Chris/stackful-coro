@@ -1,5 +1,5 @@
 use core::{
-    alloc::{GlobalAlloc, Layout},
+    alloc::{Allocator, Layout},
     ptr::NonNull,
     sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
 };
@@ -9,28 +9,31 @@ use crate::{
     cont_utils::{Termination, YieldResult},
     defer,
     fiber_utils::{FiberID, FiberPriority},
+    sched_utils::get_unsafe_current_fiber,
     scheduler::Scheduler,
     task::Task,
     vecdeque::VecDeque,
 };
 
 pub struct Nursery<GrpResult> {
-    tasks: VecDeque<Task<()>>,
-    cont: NurseryContinuation<GrpResult>,
+    nursery_id: FiberID,
+    cont: AsyncStreamContinuation<GrpResult>,
 }
 
 impl<GrpResult> Nursery<GrpResult> {
-    fn new() -> Self {
+    fn new(current_id: FiberID) -> Self {
         Self {
-            tasks: VecDeque::new(),
-            cont: NurseryContinuation::new(),
+            nursery_id: current_id,
+            cont: AsyncStreamContinuation::new(),
         }
     }
 
     pub fn cancel(&mut self) {
-        self.tasks.iter_mut().for_each(|task| {
-            task.cancel();
-        });
+        let scheduler = Scheduler::as_static_mut();
+        let Some(fiber) = scheduler.get_mut_fiber_at_sched(self.nursery_id) else {
+            return;
+        };
+        fiber.cancel();
     }
 }
 
@@ -40,15 +43,16 @@ impl<GrpResult: 'static> Nursery<GrpResult> {
         priority: FiberPriority,
         func: F,
     ) {
-        let scheduler = Scheduler::as_static_mut();
         let mut cont = self.cont.clone();
 
-        let task = scheduler.spawn_child_task(priority, move || {
-            cont.start();
+        let scheduleruler = Scheduler::as_static_mut();
+
+        cont.start();
+
+        scheduleruler.spawn_child_task_to(self.nursery_id, priority, move || {
             let res = func();
             cont.yield_with(res);
         });
-        self.tasks.push_back(task);
     }
 
     pub fn add_task_unless_cancelled<F: FnOnce() -> GrpResult + 'static>(
@@ -57,7 +61,8 @@ impl<GrpResult: 'static> Nursery<GrpResult> {
         func: F,
     ) {
         let scheduler = Scheduler::as_static_mut();
-        let Some(fiber) = scheduler.current_fiber_sched() else {
+
+        let Some(fiber) = scheduler.get_mut_fiber_at_sched(self.nursery_id) else {
             return;
         };
 
@@ -67,18 +72,23 @@ impl<GrpResult: 'static> Nursery<GrpResult> {
 
         let mut cont = self.cont.clone();
 
-        let task = scheduler.spawn_child_task(priority, move || {
-            cont.start();
+        cont.start();
+
+        scheduler.spawn_child_task_to(self.nursery_id, priority, move || {
             let res = func();
             cont.yield_with(res);
         });
-        self.tasks.push_back(task);
     }
 }
 
 impl<GrpResult> Nursery<GrpResult> {
-    pub fn wait_for_all(&mut self) {
-        self.tasks.iter().for_each(|task| task.await_for());
+    pub fn wait_for_all(&self) {
+        let scheduler = Scheduler::as_static_mut();
+        let Some(fiber) = scheduler.get_mut_fiber_at_sched(self.nursery_id) else {
+            return;
+        };
+        let parent_id = fiber.parent.unwrap_or(self.nursery_id);
+        fiber.wait_for_children(parent_id);
     }
 
     pub fn next(&mut self) -> Option<GrpResult> {
@@ -92,15 +102,18 @@ impl<GrpResult> Drop for Nursery<GrpResult> {
     }
 }
 
-pub fn with_fiber_nursery<F, GR, R>(func: F) -> R
+pub fn with_fiber_nursery<F, GR, R>(priority: FiberPriority, func: F) -> Task<R>
 where
     F: FnOnce(&mut Nursery<GR>) -> R,
 {
     let scheduler = Scheduler::as_static_mut();
-    scheduler.in_fiber_context();
-    let mut nursery = Nursery::<GR>::new();
-    let _ = defer!(&mut nursery; |nur| nur.wait_for_all());
-    func(&mut nursery)
+    scheduler.spawn_child_task(priority, || {
+        let Some(current_fiber) = get_unsafe_current_fiber() else {
+            panic!()
+        };
+        let mut nursery = Nursery::<GR>::new(current_fiber.get_id());
+        func(&mut nursery)
+    })
 }
 
 const STATE_EMPTY: u8 = 0;
@@ -111,7 +124,7 @@ const STATE_SUSPENDED: u8 = 3;
 struct ContinuationInner<T> {
     state: AtomicU8,
     total_ref_count: AtomicUsize,
-    pending_count: AtomicUsize, // used when split into Nursery / NurseryContinuation
+    pending_count: AtomicUsize, // used when split into AsyncStream / AsyncStreamContinuation
     fiber_id: Option<FiberID>,
     fallback_priority: Option<FiberPriority>,
     termination_status: Option<Termination>,
@@ -119,12 +132,18 @@ struct ContinuationInner<T> {
     result: VecDeque<T>,
 }
 
-struct NurseryContinuation<T> {
+/// A checked interface for interfacing between synchronous/callback-based code
+/// and cooperative fiber suspension, modeled after Swift's `AsyncStreamContinuation`.
+///
+/// A `AsyncStreamContinuation` must be resumed **exactly once**:
+/// - Resuming more than once (via cloned handles) panics at runtime.
+/// - Dropping all handles without resuming panics at runtime as a continuation leak.
+struct AsyncStreamContinuation<T> {
     inner: NonNull<ContinuationInner<T>>,
 }
 
-unsafe impl<T> Send for NurseryContinuation<T> {}
-unsafe impl<T> Sync for NurseryContinuation<T> {}
+unsafe impl<T> Send for AsyncStreamContinuation<T> {}
+unsafe impl<T> Sync for AsyncStreamContinuation<T> {}
 
 #[inline]
 fn alloc_inner<T>(
@@ -132,8 +151,12 @@ fn alloc_inner<T>(
     fallback_priority: Option<FiberPriority>,
 ) -> NonNull<ContinuationInner<T>> {
     let layout = Layout::new::<ContinuationInner<T>>();
-    let raw = unsafe { ALLOCATOR.alloc(layout) }.cast::<ContinuationInner<T>>();
-    let ptr = NonNull::new(raw).expect("Failed to allocate NurseryContinuation storage");
+    let raw = ALLOCATOR
+        .allocate(layout)
+        .unwrap()
+        .as_ptr()
+        .cast::<ContinuationInner<T>>();
+    let ptr = NonNull::new(raw).expect("Failed to allocate AsyncStreamContinuation storage");
     unsafe {
         ptr.as_ptr().write(ContinuationInner {
             state: AtomicU8::new(STATE_EMPTY),
@@ -161,32 +184,33 @@ unsafe fn dealloc_inner<T>(mut ptr: NonNull<ContinuationInner<T>>) {
         }
         wake_waiter(inner);
         core::ptr::drop_in_place(ptr.as_ptr());
-        ALLOCATOR.dealloc(ptr.as_ptr().cast(), Layout::new::<ContinuationInner<T>>());
+        ALLOCATOR.deallocate(ptr.cast(), Layout::new::<ContinuationInner<T>>());
     }
 }
 
 #[inline]
 fn wake_waiter<T>(inner: &ContinuationInner<T>) {
+    let scheduler = Scheduler::as_static_mut();
     if inner.waiter_alive.load(Ordering::Acquire) {
         let (Some(id), Some(fallback_priority)) = (inner.fiber_id, inner.fallback_priority) else {
             return;
         };
-        let scheduler = Scheduler::as_static_mut();
         scheduler.resume_fiber_sched(id, fallback_priority);
     }
 }
 
-impl<T> NurseryContinuation<T> {
+impl<T> AsyncStreamContinuation<T> {
     fn new() -> Self {
         let scheduler = Scheduler::as_static_mut();
-        let fiber_id = scheduler.current_id_sched();
-        let fallback_priority = scheduler.priority_of_current_sched();
-        let inner = alloc_inner::<T>(fiber_id, fallback_priority);
+        let inner = alloc_inner::<T>(
+            scheduler.current_id_sched(),
+            scheduler.priority_of_current_sched(),
+        );
         Self { inner }
     }
 }
 
-impl<T> NurseryContinuation<T> {
+impl<T> AsyncStreamContinuation<T> {
     fn start(&self) {
         unsafe {
             self.inner
@@ -246,7 +270,7 @@ impl<T> NurseryContinuation<T> {
     }
 }
 
-impl<T> Clone for NurseryContinuation<T> {
+impl<T> Clone for AsyncStreamContinuation<T> {
     fn clone(&self) -> Self {
         let inner = unsafe { self.inner.as_ref() };
         inner.total_ref_count.fetch_add(1, Ordering::Relaxed);
@@ -254,7 +278,7 @@ impl<T> Clone for NurseryContinuation<T> {
     }
 }
 
-impl<T> Drop for NurseryContinuation<T> {
+impl<T> Drop for AsyncStreamContinuation<T> {
     fn drop(&mut self) {
         let inner = unsafe { self.inner.as_ref() };
         let prev_handles = inner.total_ref_count.fetch_sub(1, Ordering::AcqRel);
@@ -268,7 +292,7 @@ impl<T> Drop for NurseryContinuation<T> {
     }
 }
 
-impl<T> NurseryContinuation<T> {
+impl<T> AsyncStreamContinuation<T> {
     fn finish(&mut self) {
         let inner = unsafe { self.inner.as_mut() };
         if inner.termination_status.is_none() {
@@ -278,7 +302,7 @@ impl<T> NurseryContinuation<T> {
         }
     }
 
-    /// Suspends the current fiber until the `NurseryContinuation` passed to `body`
+    /// Suspends the current fiber until the `AsyncStreamContinuation` passed to `body`
     /// is resumed with a `Result<T>`.
     ///
     /// If `body` resumes the continuation synchronously before returning, the fiber
@@ -286,13 +310,16 @@ impl<T> NurseryContinuation<T> {
     #[track_caller]
     fn next(&mut self) -> Option<T> {
         let scheduler = Scheduler::as_static_mut();
-        let current_fiber = scheduler.current_fiber_sched().expect("next called outside fiber context");
-        let fiber_id = current_fiber.id;
-        let fallback_priority = current_fiber.priority;
+        let fiber = scheduler
+            .current_fiber_sched()
+            .expect("next called outside fiber context");
+
+        let id = fiber.id;
+        let priority = fiber.priority;
 
         let inner = unsafe { self.inner.as_mut() };
-        inner.fallback_priority.replace(fallback_priority);
-        inner.fiber_id.replace(fiber_id);
+        inner.fallback_priority.replace(priority);
+        inner.fiber_id.replace(id);
 
         let _df = defer!(&inner.pending_count; |inn| {
             inn.fetch_sub(1, Ordering::Relaxed);
@@ -315,11 +342,11 @@ impl<T> NurseryContinuation<T> {
                         if inner.pending_count.load(Ordering::Relaxed) == 0 {
                             return None;
                         }
-                        scheduler.suspend_sched(fiber_id);
+                        scheduler.suspend_sched(id);
                     }
                 }
                 STATE_SUSPENDED => {
-                    scheduler.yield_from_sched(fiber_id);
+                    scheduler.yield_from_sched(id);
                 }
                 STATE_NONEMPTY => {
                     let result = inner.result.pop_front();
@@ -344,7 +371,7 @@ impl<T> NurseryContinuation<T> {
                 }
                 other => {
                     panic!(
-                        "CONTINUATION MISUSE: NurseryContinuation entered invalid state {other}"
+                        "CONTINUATION MISUSE: AsyncStreamContinuation entered invalid state {other}"
                     );
                 }
             }

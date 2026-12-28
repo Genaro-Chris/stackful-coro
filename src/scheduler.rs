@@ -44,10 +44,11 @@ pub(crate) extern "C" fn fiber_trampoline(id: usize) {
         }
         fiber.execute();
     }
-    // Re-fetch the fiber after `execute()`: it may yield, allowing scheduler
-    // operations to mutate/reallocate `fibers`, so the earlier reference must
-    // not be carried across that call.
+    // Re-fetch the fiber after `execute()` / waiting: they may yield, allowing
+    // scheduler operations to mutate/reallocate `fibers`, so the earlier
+    // reference must not be carried across those calls.
     if let Some(fiber) = scheduler.get_at_mut(fid) {
+        fiber.wait_for_children(fid);
         fiber.finish();
     }
     scheduler.wake_task_local_waiters(fid);
@@ -81,7 +82,7 @@ impl Scheduler {
         priority: FiberPriority,
         f: F,
     ) -> Task<T> {
-        self.spawn_sched_with(true, true, priority, f)
+        self.spawn_sched_with(self.current_id_sched(), true, true, priority, f)
     }
 
     pub(crate) fn spawn_task<T, F: FnOnce() -> T>(
@@ -89,7 +90,7 @@ impl Scheduler {
         priority: FiberPriority,
         f: F,
     ) -> Task<T> {
-        self.spawn_sched_with(false, true, priority, f)
+        self.spawn_sched_with(self.current_id_sched(), false, true, priority, f)
     }
 
     pub(crate) fn spawn_non_child_task<T, F: FnOnce() -> T>(
@@ -97,35 +98,61 @@ impl Scheduler {
         priority: FiberPriority,
         f: F,
     ) -> Task<T> {
-        self.spawn_sched_with(false, false, priority, f)
+        self.spawn_sched_with(self.current_id_sched(), false, false, priority, f)
+    }
+
+    pub(crate) fn spawn_child_task_to<T, F: FnOnce() -> T>(
+        &mut self,
+        parent_id: FiberID,
+        priority: FiberPriority,
+        f: F,
+    ) -> Task<T> {
+        let id = FiberID::new();
+        let mut task = Task::new(id);
+
+        if let Some(old_fib) = self
+            .fibers
+            .iter_mut()
+            .find(|fib| fib.is_finished())
+        {
+            old_fib.reset(id, priority, task.get_ptr(), f);
+        } else {
+            let fiber = Fiber::new(id, priority, task.get_ptr(), f);
+            self.fibers.push(fiber);
+        }
+
+        self.link_spawned_fiber(parent_id, id, true, true);
+
+        self.ready_queue.push(FiberEntry::new(priority, id));
+
+        task
     }
 }
 
 impl Scheduler {
     fn link_spawned_fiber(
         &mut self,
+        parent_id: FiberID,
         child_id: FiberID,
         add_child_and_parent: bool,
         add_task_local: bool,
     ) {
-        let Some(current_id) = self.current_fiber else {
-            return;
-        };
         if add_child_and_parent {
-            if let Some(current_fib) = self.get_at_mut(current_id) {
+            if let Some(current_fib) = self.get_at_mut(parent_id) {
                 current_fib.add_child(child_id);
             }
             if let Some(child_fib) = self.get_at_mut(child_id) {
-                child_fib.add_parent(current_id);
+                child_fib.add_parent(parent_id);
             }
         }
         if add_task_local && let Some(child_fib) = self.get_at_mut(child_id) {
-            child_fib.add_task_local_parent(current_id);
+            child_fib.add_task_local_parent(parent_id);
         }
     }
 
     fn spawn_sched_with<T, Func: FnOnce() -> T>(
         &mut self,
+        parent_id: Option<FiberID>,
         add_child_and_parent: bool,
         add_task_local: bool,
         priority: FiberPriority,
@@ -137,7 +164,7 @@ impl Scheduler {
         if let Some(old_fib) = self
             .fibers
             .iter_mut()
-            .find(|fib| fib.state == FiberState::Finished)
+            .find(|fib| fib.is_finished())
         {
             old_fib.reset(id, priority, task.get_ptr(), f);
         } else {
@@ -145,7 +172,10 @@ impl Scheduler {
             self.fibers.push(fiber);
         }
 
-        self.link_spawned_fiber(id, add_child_and_parent, add_task_local);
+        if let Some(current_id) = parent_id {
+            self.link_spawned_fiber(current_id, id, add_child_and_parent, add_task_local);
+        }
+
         self.ready_queue.push(FiberEntry::new(priority, id));
 
         task
@@ -247,8 +277,7 @@ impl Scheduler {
     }
 
     pub(crate) fn wake_sleeping_fiber(&mut self, id: FiberID, priority: FiberPriority) {
-        self
-            .sleep_queue
+        self.sleep_queue
             .pop_when(|entry| entry.get_fiber_id() == id)
             .take_if(|entry| {
                 if self.yielder.is_locked() {

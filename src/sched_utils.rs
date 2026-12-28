@@ -45,17 +45,17 @@ impl Scheduler {
 
     /// Public API: Yield current fiber cooperatively without sleeping
     pub fn yield_now() {
-        let sched = Scheduler::as_static_mut();
-        let id = sched.current_id_sched().expect("Called outside fiber");
-        sched.yield_from_sched(id);
+        let scheduler = Scheduler::as_static_mut();
+        let id = scheduler.current_id_sched().expect("Called outside fiber");
+        scheduler.yield_from_sched(id);
     }
 
     /// Public API: Sleep current fiber in pure userspace for `us` microseconds
     /// Returns `Err(SleepCancellationError)` if the fiber was cancelled before or during the sleep.
     pub fn sleep_for(us: Duration) -> Result<(), SleepCancellationError> {
-        let sched = Scheduler::as_static_mut();
-        let id = sched.current_id_sched().expect("Called outside fiber");
-        sched.sleep_for_sched(id, us)
+        let scheduler = Scheduler::as_static_mut();
+        let id = scheduler.current_id_sched().expect("Called outside fiber");
+        scheduler.sleep_for_sched(id, us)
     }
 
     /// Public API: Runs the scheduler so the fibers can start running
@@ -72,9 +72,9 @@ pub struct UnsafeCurrentFiber {
 
 impl UnsafeCurrentFiber {
     fn new() -> Option<Self> {
-        let sched = Scheduler::as_static_mut();
-        let id = sched.current_id_sched()?;
-        let priority = sched.priority_of_current_sched()?;
+        let scheduler = Scheduler::as_static_mut();
+        let id = scheduler.current_id_sched()?;
+        let priority = scheduler.priority_of_current_sched()?;
         Some(Self { id, priority })
     }
 
@@ -87,11 +87,26 @@ impl UnsafeCurrentFiber {
     }
 
     pub fn is_cancelled(&self) -> bool {
-        let sched = Scheduler::as_static_mut();
-        sched
+        let scheduler = Scheduler::as_static_mut();
+        scheduler
             .get_fiber_at_sched(self.id)
             .map(|f| f.is_cancelled())
-            .unwrap_or(false)
+            .unwrap()
+    }
+
+    pub fn cancel(&self) -> bool {
+        let scheduler = Scheduler::as_static_mut();
+        scheduler.get_mut_fiber_at_sched(self.id).unwrap().cancel()
+    }
+}
+
+impl fmt::Display for UnsafeCurrentFiber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("UnsafeCurrentFiber { id: ")?;
+        f.write_fmt(format_args!("{:?}", self.get_id()))?;
+        f.write_str(", priority: ")?;
+        f.write_fmt(format_args!("{:?}", self.get_priority()))?;
+        f.write_str(" }")
     }
 }
 

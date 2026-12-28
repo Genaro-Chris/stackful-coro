@@ -91,6 +91,9 @@ impl<F: FnOnce(*mut ())> Fiber<F> {
     pub(crate) fn execute(&mut self) {
         let self_ptr: *mut () = (self as *mut Self).cast();
         self.task.call_func(self_ptr);
+        // Wait for any child fibers before marking this fiber as Finished so
+        // `wake_join_waiters` fires only once all children have completed.
+        self.wait_for_children(self.id);
     }
 }
 
@@ -116,9 +119,6 @@ impl<F> Fiber<F> {
     pub(crate) fn finish(&mut self) {
         if self.state == FiberState::Finished {
             return;
-        }
-        if let Some(waiter_id) = Scheduler::as_static_mut().current_id_sched() && waiter_id != self.id {
-            self.wait_for_children(waiter_id);
         }
         self.state = FiberState::Finished;
         if self.children_finished() {
