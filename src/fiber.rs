@@ -181,7 +181,24 @@ impl<F> Fiber<F> {
     }
 
     pub(crate) fn wait_for_children(&self, waiter_id: FiberID) {
-        Scheduler::as_static_mut().wait_for_children_of_sched(waiter_id, self.id);
+        let scheduler = Scheduler::as_static_mut();
+        loop {
+            let mut next_unfinished = None;
+            if let Some(parent) = scheduler.get_fiber_at_sched(waiter_id) {
+                parent.children.iter().for_each(|child_id| {
+                    if next_unfinished.is_none()
+                        && scheduler.get_fiber_at_sched(*child_id).is_some_and(|c| !c.is_finished())
+                    {
+                        next_unfinished = Some(*child_id);
+                    }
+                });
+            }
+            let Some(child_id) = next_unfinished else {
+                break;
+            };
+
+            scheduler.join_fiber_sched(waiter_id, child_id);
+        }
     }
 
     pub(crate) fn apply_to_children_of(&mut self, func: impl Fn(&mut Fiber)) {

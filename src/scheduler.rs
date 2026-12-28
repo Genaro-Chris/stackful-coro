@@ -307,23 +307,14 @@ impl Scheduler {
     }
 
     pub(crate) fn wait_for_children_of_sched(&mut self, waiter_id: FiberID, parent_id: FiberID) {
-        loop {
-            let mut next_unfinished = None;
-            if let Some(parent) = self.get_at(parent_id) {
-                parent.children.iter().for_each(|child_id| {
-                    if next_unfinished.is_none()
-                        && self.get_at(*child_id).is_some_and(|c| !c.is_finished())
-                    {
-                        next_unfinished = Some(*child_id);
-                    }
-                });
-            }
-            let Some(child_id) = next_unfinished else {
-                break;
-            };
-
-            self.join_fiber_sched(waiter_id, child_id);
+        let Some(parent_fiber) = self.get_at_mut(parent_id) else {
+            return;
+        };
+        if parent_fiber.children.is_empty() {
+            return;
         }
+
+        parent_fiber.wait_for_children(waiter_id);
     }
 
     pub(crate) fn join_fiber_sched(&mut self, waiter_id: FiberID, target_id: FiberID) {
